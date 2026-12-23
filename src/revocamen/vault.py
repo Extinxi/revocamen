@@ -65,6 +65,9 @@ CLOCK_MARGIN_NS = 2_000_000_000
 # How long to wait for another restore or snapshot of the same folder, in seconds.
 WAIT = 60.0
 
+# How often to try to open a saved copy that is locked, a twentieth of a second apart.
+OPEN_ATTEMPTS = 20
+
 # How many restores and snapshots of different folders can run at once.
 SLOTS = 64
 
@@ -678,12 +681,20 @@ class Vault:
         return os.path.join(self._objects, sha256[:2], sha256)
 
     def _open(self, sha256: str) -> BinaryIO:
-        try:
-            return open(self._content_path(sha256), "rb")
-        except OSError as error:
-            raise VaultError(
-                f"The saved copy {sha256[:12]} is missing or can't be opened."
-            ) from error
+        path = self._content_path(sha256)
+        for attempt in range(OPEN_ATTEMPTS):
+            try:
+                return open(path, "rb")
+            except OSError as error:
+                # Windows refuses for a moment while another snapshot puts the same
+                # content in place.
+                if isinstance(error, PermissionError) and attempt < OPEN_ATTEMPTS - 1:
+                    time.sleep(0.05)
+                    continue
+                raise VaultError(
+                    f"The saved copy {sha256[:12]} is missing or can't be opened."
+                ) from error
+        raise AssertionError("the last attempt returns or raises")
 
     def _store(self, path: str) -> tuple[str, os.stat_result, str | None]:
         """Copy one file into the vault. The hash is of the bytes that were written.

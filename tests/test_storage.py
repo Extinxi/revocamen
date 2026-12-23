@@ -3,12 +3,13 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from conftest import write
+from conftest import locked, windows, write
 from revocamen import app, storage, vault as vault_module
 from revocamen.restore import AFTER_NOTE, BEFORE_NOTE, apply, plan
 from revocamen.storage import DAY_NS, clean_up, plan_clean_up
@@ -340,3 +341,17 @@ def test_only_one_app_at_a_time(vault: Vault) -> None:
         assert first and not second
     with app._only_one(vault) as again:
         assert again
+
+
+@windows
+def test_a_copy_that_is_locked_for_a_moment_is_still_read(vault: Vault, root: Path) -> None:
+    write(root / "a.txt", b"one")
+    entry = vault.entries(vault.snapshot(root))["a.txt"]
+    with locked(Path(vault._content_path(entry.sha256))):
+        with pytest.raises(VaultError, match="can't be opened"):
+            vault.read(entry.sha256)
+        reader = ThreadPoolExecutor(1)
+        reading = reader.submit(vault.read, entry.sha256)
+        time.sleep(0.2)
+        assert not reading.done()
+    assert reading.result(10) == b"one"
