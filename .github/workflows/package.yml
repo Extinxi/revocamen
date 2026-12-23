@@ -2,7 +2,7 @@ name: package
 # Builds the installer, and tries it on a clean Windows: install, run, uninstall.
 on:
   push:
-    branches: [main, "milestone-*"]
+    branches: [main, "milestone-*", "release-*"]
     paths: ["src/**", "packaging/**", ".github/workflows/package.yml"]
   workflow_dispatch:
 permissions:

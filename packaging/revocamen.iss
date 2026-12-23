@@ -2,7 +2,7 @@
 ;     iscc packaging\revocamen.iss
 ; It installs for the current user only, so it needs no administrator.
 
-#define Version "0.1.0"
+#define Version "1.0.0"
 
 [Setup]
 AppId={{6C1B4B0E-6D0C-4E55-9C0B-6B0C7A1D9E52}
