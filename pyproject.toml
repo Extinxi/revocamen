@@ -1,0 +1,17 @@
+[project]
+name = "revocamen"
+version = "0.0.1"
+description = "Checks whether an AI agent did what you asked, and puts files back when it did not."
+requires-python = ">=3.13"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

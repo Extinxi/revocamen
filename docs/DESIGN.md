@@ -1,0 +1,82 @@
+# Design
+
+## Goal
+
+After an AI task, a person who isn't a developer can see what the AI did beyond the request, and get any file back exactly as it was.
+
+## Facts that shaped it
+
+- Many of the worst reported losses hit home folders or whole drives, not the project folder. Commands and scripts cause most of them.
+- Claude Code's `UserPromptSubmit` hook gives the request, `session_id` and `transcript_path`. Its files don't list what a command changed, so folder watching has to.
+- Measured on the target PC with 10,000 files of 2 KB: copying took 4 s, scanning sizes and dates about 0.01 s (warm), and reading and hashing everything 26 s.
+- A hard link is not a safe copy. Overwriting a file in place changes the link too.
+- On Windows, `os.walk(followlinks=False)` walks into junctions, and `os.path.islink` returns False for them.
+- Denying "list folder" on the vault stops a careless recursive delete, but not one that knows a subfolder's path.
+
+## Parts
+
+```
+AI tool ──hook or pasted request──▶ sessions ──▶ change set ──▶ checker ──▶ app window
+protected folders ──watcher + scan──▶ vault ─────────┘                        │
+        ▲                                                                     │
+        └──────────────────────── restore ◀──────────────── the user clicks ──┘
+```
+
+| Module | Job |
+|---|---|
+| `vault` | Stores file contents by SHA-256 and manifests in SQLite. Never reads or writes outside its own folder and the paths it is given. |
+| `scan` | Lists a protected folder without following junctions or symlinks, and hashes only files whose size or date changed. |
+| `watch` | Notices changes quickly. A scan at the start and end of each task is the source of truth, because watcher events can be dropped. |
+| `sessions` | Turns hook calls, or a request the user pastes, into a task with a start, an end and a request text. |
+| `changes` | Compares two manifests: created, edited, deleted, moved. |
+| `check` | Rules first, then the local model. Gives each change a label and a short reason. |
+| `restore` | Makes a plan, saves the current state, applies the plan and verifies hashes. |
+| `api` | Local web server for the app window and hooks. |
+| `ui` | Timeline, task page, compare view, restore, settings. |
+
+## Decisions
+
+- **Python 3.13, SQLite, FastAPI, and a web interface shown in a desktop window with pywebview.** The checker and its tests are the heart of the project and fit Python best. PyInstaller and Inno Setup make the installer.
+- **Real copies in the vault.** Contents are stored once per hash. Compression waits until disk use is a measured problem.
+- **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later.
+- **No admin rights in the first version.**
+- **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. One local-model tool follows, chosen from the research.
+- **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
+
+## Checker
+
+Input: the request, plus for each change its path, kind, and a short diff or file type. Output per change, as structured JSON:
+
+- `label`: `asked`, `needed`, `not_asked` or `unsure`
+- `reason`: one plain sentence
+- `evidence`: words from the request or lines from the change
+
+A reason that quotes evidence that isn't there turns the label into `unsure`. Deletions that aren't clearly asked for are always shown at the top, whatever the model says.
+
+File contents and paths are untrusted text and may contain instructions aimed at the model. That is why the model has no tools and its output can only set a label.
+
+## Restore
+
+1. Build a plan: what is written, what is removed, what conflicts.
+2. A file changed after the task ended is a conflict. The user chooses; the default is to leave it alone.
+3. Save the current state of every affected path as its own restore point.
+4. Write to a temporary file in the same folder, verify its hash, then replace.
+5. Files the AI created move to the vault instead of being deleted.
+6. Refuse any path that resolves outside the protected folder, including through a junction or symlink.
+7. Report each file as restored, skipped or failed. Never report success for a file that wasn't verified.
+
+## Privacy and security
+
+- The vault holds copies of secrets such as `.env` files. Contents never go into logs, test data or a network call.
+- The local server listens on 127.0.0.1 only, needs a random token, and checks the Host and Origin headers.
+- A hook failure never stops the AI tool, but the app shows that the task wasn't covered.
+
+## Limits to tell users
+
+Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, and anything changed before the first copy finished.
+
+## Open questions
+
+- Is a 4-billion-parameter model good enough for the checker? A 60-case test decides whether the model labels changes or only explains the rules' labels.
+- How do OneDrive folders behave when files are restored?
+- What storage limit suits normal use?
