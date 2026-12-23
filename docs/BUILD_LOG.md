@@ -2,6 +2,13 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: A new look before going public
+
+- The owner asked for a review of the whole window before the release: looks, grouping, texts and settings.
+- Kept: black and white, and one colour each for "not asked for" and "unsure". New: cards with rounded edges, tasks by day, filters with counts instead of a separate overview, and settings in five parts. Explanations that only matter once are folded away or moved to the guide.
+- Added only what people would look for: light or dark, notifications on or off, and a link to the project page. The page is opened in the browser, so the app itself still loads nothing from the internet.
+- The icon lost its white tile. A pinned program has one icon for light and dark taskbars, so the white raven has a thin dark edge: it can't be seen on a dark taskbar, and gives the raven its shape on a light one.
+
 ## 2026-12-23: Going public
 
 - License: the owner wants people to use it for free, but not to sell it, repackage it or upload it as their own. MIT and other open source licenses allow all of that, so Revocamen has a license of its own, like VESTIGIUM. That makes it source-available, not open source.

@@ -105,8 +105,11 @@ def draw(shapes: list[list[Point]], size: int) -> bytes:
             across = crossings(shapes, y)
             fill(raven, list(zip(across[::2], across[1::2])))
             # The eye is filled too, so that it is dark on every background.
-            whole = [span for s in shapes for c in [crossings([s], y)] for span in zip(c[::2], c[1::2])]
-            fill(both, whole + near(shapes, y, edge))
+            spans = near(shapes, y, edge)
+            for shape in shapes:
+                across = crossings([shape], y)
+                spans += zip(across[::2], across[1::2])
+            fill(both, spans)
         line = bytearray([0])
         for white, all_of_it in zip(raven, both):
             grey = round(DARK + (WHITE - DARK) * min(1, white / all_of_it)) if all_of_it else DARK

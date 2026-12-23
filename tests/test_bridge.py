@@ -24,7 +24,7 @@ OFFERED = {
     "claude_preview", "connect_claude", "disconnect_claude", "tasks", "count", "task", "facts",
     "check", "leave_out", "start_pasted", "end_pasted", "plan_undo", "plan_undo_restore", "undo", "restores",
     "storage_used", "plan_clean_up", "clean_up", "job", "stop",
-    "choices", "choose", "version", "open_guide", "visible_task",
+    "choices", "choose", "look", "choose_look", "version", "open_guide", "open_project", "visible_task",
 }  # fmt: skip
 
 
@@ -526,7 +526,7 @@ def test_errors_never_quote_the_system(
 
 def test_choices(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(module.startup, "available", lambda: False)
-    first = {"check_by_itself": True, "stay_open": True, "start_with_windows": None}
+    first = {"check_by_itself": True, "notify": True, "stay_open": True, "start_with_windows": None}
     assert app.get("choices") == first
     app.get("choose", "stay_open", False)
     assert app.get("choices") == first | {"stay_open": False}
@@ -534,6 +534,33 @@ def test_choices(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in (("welcome_done", True), ("said_background", True), ("stay_open", 1)):
         assert app.no("choose", name, value) == module.WRONG_INPUT
     assert not app.get("overview")["welcome_done"]
+
+
+def test_only_folders_that_can_be_protected_are_offered(app: App) -> None:
+    inside, beside = app.root / "Desktop", app.root.with_name("beside")
+    inside.mkdir()
+    beside.mkdir()
+    app.bridge._suggested = [app.root.parent, app.root, inside, beside]
+    app.protect()
+    assert [item["path"] for item in app.get("overview")["suggested"]] == [str(beside)]
+
+
+def test_the_look(app: App) -> None:
+    assert app.get("look") == "windows"
+    app.get("choose_look", "dark")
+    assert app.get("look") == "dark"
+    for wrong in ("", "Dark", 1, None, True):
+        assert app.no("choose_look", wrong) == module.WRONG_INPUT
+    app.bridge._memory.choose("look", "gold")  # from a version that this one doesn't know
+    assert app.get("look") == "windows"
+
+
+def test_the_project_page(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr(module.webbrowser, "open", opened.append)
+    app.get("open_project")
+    assert app.no("open_project", "https://example.com") == module.WRONG_INPUT
+    assert opened == [module.PROJECT]
 
 
 def test_start_with_windows(app: App, monkeypatch: pytest.MonkeyPatch) -> None:

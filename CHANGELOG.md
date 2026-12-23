@@ -2,10 +2,16 @@
 
 ## 1.0.1
 
-The first public version. The app works as in 1.0.0.
+The first public version. Saving, checking and undoing work as in 1.0.0.
 
 - A license: free to use and change for yourself, not to be sold or uploaded elsewhere. The licenses of all included libraries are in the installed folder.
 - Code of conduct, and templates for issues and pull requests.
+- A new look, with cards, rounder edges and icons. Tasks are grouped by day, and can be narrowed down to those with something to look at.
+- Settings has five parts: General, Folders, AI tools, Saved copies and About.
+- New choices: light or dark, and whether to show notifications.
+- A whole group of changes can be ticked at once.
+- Folders inside a protected one are no longer offered, because they are saved already.
+- The icon is the white raven alone, without a white box behind it.
 
 ## 1.0.0
 

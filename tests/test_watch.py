@@ -492,3 +492,13 @@ def test_quit_asks_the_running_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     app_module._on(app_module._Signal(app_module.QUIT), end)
     assert app_module.main(["--quit"]) == 0
     assert not app_module._is_running()
+
+
+def test_notifications_can_be_turned_off(app: App) -> None:
+    running, screen = run(app)
+    app.get("choose", "notify", False)
+    running.found(1, 2, 0)
+    assert screen.notes == []
+    app.get("choose", "notify", True)
+    running.found(1, 2, 0)
+    assert len(screen.notes) == 1
