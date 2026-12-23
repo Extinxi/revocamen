@@ -466,3 +466,18 @@ def test_a_slow_disk_ends_a_step_early(vault: Vault) -> None:
         write(vault.folder / "objects" / name[:2] / name, b"unused")
     assert len(list(vault.sweep(seconds=-1))) == 6
     assert not stored(vault)
+
+
+def test_the_copy_after_an_undo_also_stays_if_the_folder_was_brought_back_from_it(
+    vault: Vault, tasks: Tasks, root: Path
+) -> None:
+    versions(vault, root, 2)
+    write(root / "b.txt", b"put back by an undo")
+    after_undo = vault.snapshot(root, AFTER_NOTE)
+    date(vault, after_undo, 40)
+    (root / "a.txt").unlink()
+    (root / "b.txt").unlink()
+    date(vault, vault.snapshot(root, EMPTY_NOTE), 3)
+    versions(vault, root, 3, days_ago=2)  # tasks in the half folder
+    clean_up(vault, tasks, plan_clean_up(vault, tasks, ago(1.5)))
+    assert "b.txt" in vault.entries(after_undo) and everything_intact(vault)

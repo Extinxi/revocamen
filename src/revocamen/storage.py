@@ -112,9 +112,10 @@ def _choose(vault: Vault, tasks: Tasks, before_ns: int) -> tuple[set[int], int]:
         if note in RESTORE_NOTES and started_ns > now - KEEP_RESTORES_NS:
             needed.add(snapshot_id)
             if note == EMPTY_NOTE:
-                # The copy that a folder was brought back from. That may have stopped
-                # halfway, and tasks may have made newer copies of the half folder since.
-                needed.update(by_tasks[folder][-1:])
+                # The copy that a folder was brought back from, which is the one before this,
+                # and the last from a task. Bringing it back may have stopped halfway, and
+                # tasks may have made newer copies of the half folder since.
+                needed.update(by_folder[folder][-2:-1] + by_tasks[folder][-1:])
         if started_ns < before_ns:
             old.add(snapshot_id)
     # A restore that stopped halfway leaves copies of a folder that isn't whole. Those must
