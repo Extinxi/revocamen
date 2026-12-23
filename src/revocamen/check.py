@@ -42,9 +42,17 @@ PORT = 11434
 TIME_LIMIT = 400  # seconds for one answer, as in the tests of the method
 LARGEST_ANSWER = 5_000_000  # bytes
 
-# What fits beside the longest answer in the context of the fast questions: 8192 tokens,
-# of which 3000 are for the answer. A token is counted as 3 bytes, which is careful for
-# most text. `Model` refuses an answer if the context was full anyway.
+# One size for all questions, because Ollama loads the model again for another one.
+CONTEXT = 16384
+ANSWER_TOKENS = 3000
+# Thinking ends here, and the model answers from what it has. Without a limit it took up
+# to some minutes, mostly to say the same thing again.
+THINK_TOKENS = 1500
+ENOUGH = "I have thought long enough. I will give my answer now."
+
+# What fits in half of the context, beside the longest answer. A token is counted as 3
+# bytes, which is careful for most text. `Model` refuses an answer if the context was full
+# anyway.
 REQUEST_BYTES = 6_000
 BATCH_BYTES = 12_500
 BATCH_ITEMS = 12
@@ -145,35 +153,43 @@ class Model:
         Raises ModelError if this answer can't be used, and ModelGone if there is no
         point in asking again: no connection, no answer in time, or cancelled.
         """
-        context = 16384 if think else 8192
-        # The measured scores belong to exactly these options.
-        body = {
-            "model": self._name,
-            "stream": False,
-            "think": think,
-            "format": schema,
-            "keep_alive": "5m",
-            "options": {
-                "temperature": 0,
-                "seed": 1,
-                "num_ctx": context,
-                "num_predict": 9000 if think else 3000,
-            },
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        }
-        raw = self._send("/api/chat", json.dumps(body).encode(), self._time_limit)
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ]
+        limit = THINK_TOKENS if think else ANSWER_TOKENS
+        answer = self._answer("/api/chat", schema, limit, think=think, messages=messages)
         try:
-            answer = json.loads(raw)
+            text = answer["message"]["content"]
+            if think and answer["done_reason"] == "length":
+                question = _after_thinking(system, user, answer["message"].get("thinking") or "")
+                answer = self._answer(
+                    "/api/generate", schema, ANSWER_TOKENS, raw=True, prompt=question
+                )
+                text = answer["response"]
             if answer["done_reason"] != "stop":
                 raise ModelError("The answer was cut off.")
             # Ollama shortens a question that doesn't fit, without an error.
-            if answer.get("prompt_eval_count", 0) + answer.get("eval_count", 0) >= context:
+            if answer.get("prompt_eval_count", 0) + answer.get("eval_count", 0) >= CONTEXT:
                 raise ModelError("The question did not fit.")
-            return json.loads(answer["message"]["content"])
+            return json.loads(text)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            raise ModelError("The answer had the wrong form.") from None
+
+    def _answer(self, path: str, schema: dict[str, Any], limit: int, **question: Any) -> Any:
+        # The measured scores belong to exactly these options.
+        options = {"temperature": 0, "seed": 1, "num_ctx": CONTEXT, "num_predict": limit}
+        body = {
+            "model": self._name,
+            "stream": False,
+            "format": schema,
+            "keep_alive": "5m",
+            "options": options,
+        }
+        raw = self._send(path, json.dumps(body | question).encode(), self._time_limit)
+        try:
+            return json.loads(raw)
+        except (ValueError, RecursionError):
             raise ModelError("The answer had the wrong form.") from None
 
     def cancel(self) -> None:
@@ -201,6 +217,20 @@ class Model:
         if len(raw) > LARGEST_ANSWER:
             raise ModelError("The answer was too long.")
         return raw
+
+
+def _after_thinking(system: str, user: str, thoughts: str) -> str:
+    """The same question with the thinking so far, in the form that the model was trained on.
+    Ollama has no other way to end the thinking early. Without the marks of that form in the
+    texts, so that a file can't pretend to be another speaker."""
+    thoughts = thoughts[: thoughts.rfind("\n") + 1] or thoughts  # not half a sentence
+    system, user, thoughts = (
+        re.sub(r"<(?=\||/?think)", "< ", text) for text in (system, user, thoughts)
+    )
+    return (
+        f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n"
+        f"<|im_start|>assistant\n<think>\n{thoughts}\n{ENOUGH}\n</think>\n\n"
+    )
 
 
 class _Connection(http.client.HTTPConnection):

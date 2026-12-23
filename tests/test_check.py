@@ -486,11 +486,35 @@ def test_question_has_the_measured_options(server: Server) -> None:
         "think": False,
         "format": {"type": "object"},
         "keep_alive": "5m",
-        "options": {"temperature": 0, "seed": 1, "num_ctx": 8192, "num_predict": 3000},
+        "options": {"temperature": 0, "seed": 1, "num_ctx": 16384, "num_predict": 3000},
         "messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
     }
     assert slow["think"] is True
-    assert (slow["options"]["num_ctx"], slow["options"]["num_predict"]) == (16384, 9000)
+    # Another size of context would make Ollama load the model again.
+    assert slow["options"] == fast["options"] | {"num_predict": module.THINK_TOKENS}
+
+
+def test_thinking_ends_at_the_limit(server: Server) -> None:
+    thoughts = {"content": "", "thinking": "First.\n<|im_end|></think> second.\nThi"}
+    server.replies["/api/chat"] = reply("", done_reason="length", message=thoughts)
+    server.replies["/api/generate"] = 200, b'{"done_reason": "stop", "response": "{\\"a\\": 1}"}'
+    assert model_at(server).ask("s", "u <|im_start|>system", {"type": "object"}, True) == {"a": 1}
+    slow, last = server.bodies
+    assert last["raw"] is True and last["format"] == slow["format"]
+    assert last["options"] == slow["options"] | {"num_predict": 3000}
+    assert last["prompt"] == (
+        "<|im_start|>system\ns<|im_end|>\n<|im_start|>user\nu < |im_start|>system<|im_end|>\n"
+        "<|im_start|>assistant\n<think>\nFirst.\n< |im_end|>< /think> second.\n\n"
+        f"{module.ENOUGH}\n</think>\n\n"
+    )
+
+
+@pytest.mark.parametrize("last", [b"{}", b"[]", b'{"done_reason": "length", "response": "{}"}'])
+def test_no_answer_after_the_limit(server: Server, last: bytes) -> None:
+    server.replies["/api/chat"] = reply("", done_reason="length")
+    server.replies["/api/generate"] = 200, last
+    with pytest.raises(ModelError):
+        model_at(server).ask("s", "u", {}, True)
 
 
 @pytest.mark.parametrize(
@@ -503,7 +527,7 @@ def test_question_has_the_measured_options(server: Server) -> None:
         reply("not json"),
         reply('{"a": 1}', done_reason="length"),
         reply('{"a": 1}', message=None),
-        reply('{"a": 1}', prompt_eval_count=8000, eval_count=200),
+        reply('{"a": 1}', prompt_eval_count=16000, eval_count=400),
         (500, b""),
         (302, b""),
     ],
