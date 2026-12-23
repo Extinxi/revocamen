@@ -18,6 +18,7 @@ from revocamen.vault import keep_rules
 
 # An entry is ours if this is one of its arguments.
 MARK = "revocamen.hook"
+HOOK_PROGRAM = "revocamen-hook.exe"
 COPY_ENDING = ".before-revocamen"
 EXTRA_SECONDS = 10  # how much later than the hook itself Claude Code gives up
 
@@ -27,10 +28,14 @@ class SettingsError(Exception):
 
 
 def hook_command(vault: Path) -> list[str]:
-    """Return the command that runs our hook with this Python and the vault in `vault`.
+    """Return the command that runs our hook with this Python and the vault in `vault`, or
+    with the installed program if this is that.
 
     See `revocamen.hook` for why -P is needed. Never fails.
     """
+    if getattr(sys, "frozen", False):
+        # The program ignores MARK. It is there so that the entry is known as ours.
+        return [str(Path(sys.executable).with_name(HOOK_PROGRAM)), MARK, str(vault)]
     return [sys.executable, "-P", "-m", MARK, str(vault)]
 
 
@@ -69,6 +74,15 @@ def add_hooks(settings: Path, command: list[str]) -> bool:
         _replace(file + COPY_ENDING, raw, rules_from=file)
     _replace(file, _format(new, raw or b""), rules_from=file, expected=raw)
     return True
+
+
+def connected(settings: Path, command: list[str]) -> bool:
+    """Return whether the file has our entry for every event, with exactly `command`.
+
+    Raises SettingsError if the file isn't valid and OSError if it can't be read.
+    """
+    hooks = _parse(_read(os.path.realpath(settings)) or b"").get("hooks", {})
+    return all(_group(event, command) in hooks.get(event, []) for event in LIMITS)
 
 
 def remove_hooks(settings: Path) -> bool:

@@ -60,6 +60,8 @@ FOLDER_RULES_REASON = "The access rules of its folder were never saved"
 # Notes of the snapshots that a restore makes.
 BEFORE_NOTE = "Before a restore"
 AFTER_NOTE = "After a restore"
+EMPTY_NOTE = "Before a folder is brought back"
+RESTORE_NOTES = {BEFORE_NOTE, AFTER_NOTE, EMPTY_NOTE}
 
 # Not every "disk full" code from Windows is translated to ENOSPC.
 FULL_ERRNO = {errno.ENOSPC, errno.EDQUOT}
@@ -375,7 +377,7 @@ def _bring_back(vault: Vault, before_id: int, top: str) -> Report:
 
     make_folder(top, vault.folder_rules(before_id).get("") or "")
     try:
-        empty = vault.snapshot(Path(top), "Before a folder is brought back")
+        empty = vault.snapshot(Path(top), EMPTY_NOTE)
         unknown = compare(vault, before_id, empty).unknown
         report = apply(vault, plan(vault, before_id, empty))
     except Exception:

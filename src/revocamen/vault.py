@@ -7,27 +7,31 @@ show an unfinished snapshot, or store anything in a folder other users can open.
 Layout of the vault folder:
     vault.db            snapshots, their files and what was skipped
     tasks.db            requests and protected folders, see `revocamen.tasks`
+    app.db              answers of the checker and restores, see `revocamen.memory`
     objects/ab/abcd...  one file per content, named by its hash
     incoming/           copies in progress; nothing here is ever read
-    locks/              one empty file per protected folder, see `Vault.hold`
+    locks/              one empty file per protected folder, see `Vault.hold`, and one
+                        named "all", see `Vault.hold_all`
 """
 
 import ctypes
 import hashlib
 import os
+import random
 import re
 import sqlite3
 import stat
 import subprocess
 import threading
 import time
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import replace
 from functools import cache
+from itertools import chain
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -58,20 +62,26 @@ else:
 # the start of a snapshot are not trusted by the next one.
 CLOCK_MARGIN_NS = 2_000_000_000
 
+# How long to wait between two tries to get a lock, in seconds.
+POLL = 0.05
+
 # How often to try to open a saved copy that is locked, a twentieth of a second apart.
 OPEN_ATTEMPTS = 20
 
 # How long to wait for another restore or snapshot of the same folder, in seconds.
 WAIT = 60.0
 
+# How many restores and snapshots of different folders can run at once.
+SLOTS = 64
+
 SYSTEM_SID = "S-1-5-18"
 
 FOLDERS = {"objects", "incoming", "locks"}
-# The list of snapshots, and the list of tasks from `tasks`. SQLite makes the other files
-# beside them while they are in use.
+# The lists of `vault`, `tasks` and `memory`. SQLite makes the other files beside them
+# while they are in use.
 DATABASE_FILES = {
     name + ending
-    for name in ("vault.db", "tasks.db")
+    for name in ("vault.db", "tasks.db", "app.db")
     for ending in ("", "-journal", "-wal", "-shm")
 }
 
@@ -122,6 +132,11 @@ COMMIT;
 """
 
 
+FOLDER_BUSY = "Another restore or snapshot of this folder is still running."
+VAULT_BUSY = "A restore or snapshot is still running. Try again when it is done."
+CLEANING = "Old copies are being removed. Try again in a moment."
+
+
 class VaultError(Exception):
     """The vault can't do what was asked. The message is safe to show."""
 
@@ -149,6 +164,7 @@ class Vault:
         self._objects = os.path.join(self._folder, "objects")
         self._incoming = os.path.join(self._folder, "incoming")
         self._locks = os.path.join(self._folder, "locks")
+        self._all_lock = os.path.join(self._locks, "all")
         self._held = threading.local()
         # Plain form: SQLite's handling of the \\?\ prefix isn't tested here. It means
         # the same folder, because names that Windows would shorten were refused above.
@@ -190,12 +206,30 @@ class Vault:
             yield
             return
         name = hashlib.sha256(os.fsencode(key)).hexdigest()[:32]
-        with _system_lock(os.path.join(self._locks, name), wait):
-            keys.add(key)
-            try:
-                yield
-            finally:
-                keys.discard(key)
+        deadline = time.monotonic() + wait
+        # One slot per thread, so that a thread never waits for itself here.
+        slot = nullcontext() if keys else _system_lock(self._all_lock, wait, "one", CLEANING)
+        with slot:
+            left = max(0.0, deadline - time.monotonic())
+            with _system_lock(os.path.join(self._locks, name), left, "one", FOLDER_BUSY):
+                keys.add(key)
+                try:
+                    yield
+                finally:
+                    keys.discard(key)
+
+    @contextmanager
+    def hold_all(self, wait: float = WAIT) -> Iterator[None]:
+        """Keep every restore and snapshot in this vault waiting, for any folder and in any
+        program. For clean-up only, and only for a moment: an AI tool may be waiting.
+
+        Raises VaultError if one is still running after `wait` seconds, or if this thread
+        holds a folder. Raises OSError if the vault can't be written to.
+        """
+        if getattr(self._held, "keys", None):
+            raise VaultError("A restore or snapshot is running here.")
+        with _system_lock(self._all_lock, wait, "all", VAULT_BUSY):
+            yield
 
     def snapshot(
         self,
@@ -429,11 +463,144 @@ class Vault:
         finally:
             _discard(temp)
 
+    # --- For `storage` only, which decides what may go
+
+    def snapshots(self) -> list[tuple[int, Path, int, str]]:
+        """Return id, folder, start in nanoseconds since 1970 and note of every snapshot,
+        oldest first."""
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT id, root, started_ns, note FROM snapshots ORDER BY id")
+            return [(id_, Path(os.fsdecode(root)), ns, note) for id_, root, ns, note in rows]
+
+    def only_used_by(self, snapshot_ids: Collection[int]) -> int:
+        """Return the size in bytes of the contents that no other snapshot uses."""
+        with closing(self._connect()) as db:
+            db.execute("CREATE TEMP TABLE going (id INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO going VALUES (?)", [(n,) for n in set(snapshot_ids)])
+            return db.execute(
+                "SELECT COALESCE(SUM(size), 0) FROM (SELECT MAX(size) AS size FROM files "
+                "GROUP BY sha256 HAVING MIN(snapshot_id IN (SELECT id FROM temp.going)) = 1)"
+            ).fetchone()[0]
+
+    def forget(self, snapshot_ids: Collection[int]) -> None:
+        """Remove snapshots from the list, all or none. Their contents stay until `sweep`.
+
+        The caller must hold everything with `hold_all`, and have chosen after that.
+        """
+        ids = [(snapshot_id,) for snapshot_id in set(snapshot_ids)]
+        with closing(self._connect()) as db, db:
+            # Contents are deleted after this, so it must be on the disk by then, even if
+            # the power goes.
+            db.execute("PRAGMA journal_mode = TRUNCATE")
+            db.execute("PRAGMA synchronous = FULL")
+            for table, column in (
+                ("files", "snapshot_id"),
+                ("folders", "snapshot_id"),
+                ("skipped", "snapshot_id"),
+                ("snapshots", "id"),
+            ):
+                db.executemany(f"DELETE FROM {table} WHERE {column} = ?", ids)
+
+    def sweep(self, at_once: int = 1000, seconds: float = 1.0) -> Iterator[int]:
+        """Remove the contents that no snapshot uses, and unfinished copies that a crash
+        left. Gives the number of bytes that came free after each step, which ends after
+        `at_once` files or about so many `seconds`, since an AI tool may be waiting.
+
+        It lets waiting restores and snapshots run between two steps, and may be stopped
+        there: the next sweep finds the rest. A content that is in use stays until then
+        too. Raises VaultError if the vault is busy for a minute.
+        """
+        # Listed before `used` is read, so that a content stored later isn't on it.
+        stored = list(self._stored())
+        with closing(self._connect()) as db:
+            # Read together, so that `last` is the newest snapshot that `used` knows.
+            db.execute("BEGIN")
+            last = _newest(db)
+            used = {sha256 for (sha256,) in db.execute("SELECT DISTINCT sha256 FROM files")}
+            db.rollback()
+        unused = [name for name in stored if name not in used]
+
+        with self.hold_all():  # nobody is storing anything now
+            freed = sum(map(_remove, self._unfinished()))
+        yield freed  # not while everybody waits
+        while unused:
+            with self.hold_all():
+                until = time.monotonic() + seconds
+                # A snapshot that finished since then may use an old content again, and
+                # none is running now.
+                with closing(self._connect()) as db:
+                    again = db.execute("SELECT sha256 FROM files WHERE snapshot_id > ?", (last,))
+                    used = {sha256 for (sha256,) in again}
+                freed = 0
+                for _ in range(min(at_once, len(unused))):
+                    sha256 = unused.pop()
+                    if sha256 not in used:
+                        freed += _remove(self._content_path(sha256))
+                    if time.monotonic() > until:
+                        break
+            yield freed
+            # Who waits looks every POLL seconds, and must get a chance to go first.
+            time.sleep(POLL * 3)
+
+    def delete_all(self) -> None:
+        """Delete all that the vault made in its folder. See `storage.remove_everything`.
+
+        The list of snapshots goes last. Without it this can't be opened as a vault, so
+        being stopped earlier would leave private copies that nobody can remove.
+        """
+        for path in [*map(self._content_path, self._stored()), *self._unfinished()]:
+            _remove(path)
+        if any(True for _ in self._stored()) or self._unfinished():
+            raise VaultError("Some saved copies are in use by another program. Try again later.")
+        for name in sorted(DATABASE_FILES, key=lambda name: name.startswith("vault.db")):
+            with suppress(FileNotFoundError):
+                os.unlink(os.path.join(self._folder, name))
+        for name in os.listdir(self._locks):
+            if re.fullmatch(r"[0-9a-f]{32}|app", name):  # "all" is held right now
+                _remove(os.path.join(self._locks, name))
+        for folder in self._content_folders():
+            with suppress(OSError):  # it isn't empty
+                os.rmdir(os.path.join(self._objects, folder))
+        for path in (self._objects, self._incoming):
+            with suppress(OSError):
+                os.rmdir(path)
+
+    def size(self) -> int:
+        """Return how many bytes the saved contents and the list take."""
+        total = 0
+        for path in chain(map(self._content_path, self._stored()), self._unfinished(), [self._db]):
+            with suppress(OSError):
+                total += os.path.getsize(path)
+        return total
+
+    def _stored(self) -> Iterator[str]:
+        for folder in self._content_folders():
+            for name in os.listdir(os.path.join(self._objects, folder)):
+                if re.fullmatch(r"[0-9a-f]{64}", name) and name.startswith(folder):
+                    yield name
+
+    def _content_folders(self) -> list[str]:
+        """The folders that hold contents. A link leads to files that aren't ours."""
+        with os.scandir(self._objects) as found:
+            return [
+                folder.name
+                for folder in found
+                if re.fullmatch(r"[0-9a-f]{2}", folder.name)
+                and not is_link(folder.stat(follow_symlinks=False))
+            ]
+
+    def _unfinished(self) -> Iterable[str]:
+        names = os.listdir(self._incoming)
+        return [os.path.join(self._incoming, n) for n in names if re.fullmatch(r"[0-9a-f]{32}", n)]
+
+    # --- Inner parts
+
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._db, timeout=60)
 
     def _rows(self, select: str, snapshot_id: int) -> list[tuple]:
         with closing(self._connect()) as db:
+            db.execute("BEGIN")  # one view of both, in case it is removed in between
             known = db.execute("SELECT 1 FROM snapshots WHERE id = ?", (snapshot_id,))
             if known.fetchone() is None:
                 # An empty answer would read as "every file was deleted".
@@ -598,40 +765,91 @@ class Vault:
 
 
 @contextmanager
-def _system_lock(path: str, wait: float) -> Iterator[None]:
+def hold_file(path: Path) -> Iterator[bool]:
+    """Hold a lock on a file for as long as the block runs, and say whether it was free.
+    The system releases it if the program dies."""
+    lock = _system_lock(long_path(path), 0, "one", FOLDER_BUSY)
+    try:
+        lock.__enter__()
+    except VaultError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        lock.__exit__(None, None, None)
+
+
+def _newest(db: sqlite3.Connection) -> int:
+    return db.execute("SELECT COALESCE(MAX(id), 0) FROM snapshots").fetchone()[0]
+
+
+def _remove(path: str) -> int:
+    """Remove one file of the vault and return its size, or 0 if it stays."""
+    try:
+        size = os.lstat(path).st_size
+        os.unlink(path)
+    except OSError:
+        return 0  # another program has it open, so it goes next time
+    return size
+
+
+@contextmanager
+def _system_lock(
+    path: str, wait: float, slots: Literal["one", "all"], busy: str
+) -> Iterator[None]:
     """Hold a lock on the file `path`. The system releases it if the process dies, so
-    the file itself can stay: only the lock counts."""
+    the file itself can stay: only the lock counts.
+
+    The file called "all" has many slots. Each user of the vault takes any one of them,
+    and clean-up takes all. Raises VaultError with the text `busy` after `wait` seconds.
+    """
+    shared = os.path.basename(path) == "all"
     deadline = time.monotonic() + wait
     handle = os.open(path, os.O_RDWR | os.O_CREAT)
     try:
-        while not _try_lock(handle):
+        while (taken := _try_lock(handle, shared, slots == "all")) is None:
             if time.monotonic() >= deadline:
-                raise VaultError("Another restore or snapshot of this folder is still running.")
-            time.sleep(0.05)
+                raise VaultError(busy)
+            time.sleep(POLL)
         try:
             yield
         finally:
-            _unlock(handle)
+            _unlock(handle, *taken)
     finally:
         os.close(handle)
 
 
-def _try_lock(handle: int) -> bool:
-    try:
-        if os.name == "nt":
-            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
-        else:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except (BlockingIOError, PermissionError):
-        return False
-    return True
+def _try_lock(handle: int, shared: bool, everything: bool) -> tuple[int, int] | None:
+    """Which bytes were locked, as start and number, or None if they are taken."""
+    if os.name != "nt":
+        kind = fcntl.LOCK_SH if shared and not everything else fcntl.LOCK_EX
+        try:
+            fcntl.flock(handle, kind | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            return None
+        return 0, 1
+    if everything:
+        choices = [(0, SLOTS)]
+    elif shared:
+        first = random.randrange(SLOTS)
+        choices = [((first + step) % SLOTS, 1) for step in range(SLOTS)]
+    else:
+        choices = [(0, 1)]
+    for start, number in choices:
+        os.lseek(handle, start, os.SEEK_SET)
+        with suppress(BlockingIOError, PermissionError):
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, number)
+            return start, number
+    return None
 
 
-def _unlock(handle: int) -> None:
+def _unlock(handle: int, start: int, number: int) -> None:
     # Closing the file is enough, but Windows may then take a moment to release it.
     with suppress(OSError):
         if os.name == "nt":
-            msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+            os.lseek(handle, start, os.SEEK_SET)
+            msvcrt.locking(handle, msvcrt.LK_UNLCK, number)
         else:
             fcntl.flock(handle, fcntl.LOCK_UN)
 

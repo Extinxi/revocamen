@@ -576,9 +576,9 @@ def test_new_vault_is_private(vault: Vault, root: Path, tmp_path: Path) -> None:
     write(root / "a.txt", b"secret")
     vault.snapshot(root)
     access = who_has_access(tmp_path / "vault", tmp_path)
-    # The vault, vault.db, objects, objects/ab, the stored file, incoming, locks, and
-    # the lock of this folder.
-    assert len(access) == 8
+    # The vault, vault.db, objects, objects/ab, the stored file, incoming, locks,
+    # the lock of this folder and the one for all.
+    assert len(access) == 9
     assert all(accounts == {user_name(), "SY"} for accounts in access)
 
 
@@ -596,7 +596,7 @@ def test_open_vault_folder_is_made_private(
 
     vault = Vault(folder)
     access = who_has_access(folder, tmp_path)
-    assert len(access) == 8
+    assert len(access) == 9
     assert all(accounts == {user_name(), "SY"} for accounts in access)
     assert contents(vault, first) == {"a.txt": b"secret"}
 

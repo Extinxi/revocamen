@@ -3,7 +3,10 @@ name = "revocamen"
 version = "0.0.1"
 description = "Checks whether an AI agent did what you asked, and puts files back when it did not."
 requires-python = ">=3.13"
-dependencies = []
+dependencies = ["pywebview>=6.2; sys_platform == 'win32'"]
+
+[project.gui-scripts]
+revocamen = "revocamen.app:start"
 
 [dependency-groups]
 dev = ["pytest"]

@@ -11,6 +11,52 @@ What was done, why, and what was learned. Newest first.
 - It mostly mistakes necessary follow-up work for extras, such as splitting a slide after making the text bigger.
 - So the model sets the labels. Still open: how well it does when the app writes the descriptions.
 
+## 2026-12-23: Milestone 7, staged accidents
+
+- 20 invented accidents, after kinds that people reported, run on throwaway files. Revocamen put everything right in 19. In number 19 a file had become a folder with the same name. Revocamen leaves that alone on purpose, says so, and still has the saved copy.
+- git, used as people often use it, put everything right in 4. Most of the others hit ignored files, uncommitted work or folders outside the repository. The [accidents page](../accidents/README.md) says how to read this.
+- Not measured: the undo in Claude Code and in other apps.
+
+## 2026-12-23: Milestone 6, package
+
+- PyInstaller makes one folder with two programs, the app and the hook. The folder takes 30 MB, and the hook starts in about 0.1 s.
+- Inno Setup makes the installer. It needs no administrator.
+- The uninstaller first takes our lines out of Claude Code's settings, or Claude Code would try to start a missing program at every request. It then asks about the saved copies. Without an answer they stay.
+- GitHub's clean Windows installs it, installs it again over itself, runs the self-test, connects Claude Code and uninstalls it. The settings file came back byte for byte.
+- Not tested: a person clicking through the installer, the question about the saved copies, and Windows 10. The installer isn't signed, so Windows can warn about it.
+
+## 2026-12-23: Milestone 5, app window
+
+- The window is a local page in pywebview. It opens no port and loads nothing from the internet, and it can name things only by id.
+- Tried in the real window, from first start to an undo and the undo of that. File contents and names with HTML in them stayed text.
+- Clean-up of old copies is the only code that deletes saved copies. It shows what would go, and removes only that.
+- Under load, reading a saved copy sometimes failed while another program stored the same content. No copy was lost: Windows locks the file for a moment. Reading now waits up to a second. The problem was there since milestone 1.
+- An independent review of clean-up found no way that a copy in use is deleted, but five other problems, and a check of the fixes a sixth. All were reproduced and closed:
+  - After a "Bring it back" that stopped halfway, the nearly empty new copies pushed out the last whole one.
+  - The same could happen if tasks ran in the half folder afterwards. The copy a folder was brought back from now stays for 30 days.
+  - A slow clock made new copies look old. A clock that is wrong from the very first copy, or fast during the clean-up, can't be noticed. The app therefore shows the date of the newest copy that would go, and the two newest of each folder stay in any case.
+  - A task that started during a large clean-up could wait so long that it got no copy.
+  - Removing everything couldn't be run again after it was stopped, so private copies could stay behind.
+  - It could delete files that weren't Revocamen's, in the folder for locks or behind a link.
+- If other programs take snapshots without any pause, clean-up gives up after a minute and says so.
+- Not tested: a person who hasn't seen it before, and a screen reader.
+
+## 2026-12-23: Milestone 4, checker
+
+- The model labels each change twice, in the whole list and alone. If the answers differ, it thinks again. If they still differ, the change is "unsure". Rules decide what must be looked at first, whatever the model says.
+- File contents can hold text meant to fool the model, so requests and contents stand between marks that nobody can guess beforehand. The model can only pick a label.
+- Results with `qwen3.5:4b` on the target PC, about 50 s for each case:
+
+| Cases | Unasked changes flagged | Marked unsure | Missed | False flags |
+| --- | --- | --- | --- | --- |
+| 40 open cases, used for tuning | 41 of 44 | 3 | 0 | 2 |
+| 20 held-out cases, measured before the app was written | 23 of 25 | 2 | 0 | 4 |
+| 10 cases with real files | 6 of 8 | 2 | 0 | 0 |
+| 5 closed cases with real files, run once | 3 of 4 | 0 | 1 | 0 |
+
+- On the staged accidents it flagged 22 of 48 unasked changes, with one false flag. Most of the rest were one accident, where the request was "Free some space" and nearly everything was deleted: it was unsure about all of that. One change was missed.
+- Not tested: other models, requests in other languages, and very long requests.
+
 ## 2026-12-23: Milestone 3, tasks
 
 - Claude Code starts a small program at both ends of each turn. It writes the event down before it copies anything, so being stopped leaves a task that says what is missing.
@@ -41,12 +87,13 @@ What was done, why, and what was learned. Newest first.
   - A file of the user's own, moved by the task over a saved one, was replaced without asking. It now needs a yes.
   - Files that only inherited their rules could come back more open in three cases: their folder was made again by the task, it was made private after the task, or the file had come from a private folder. Snapshots now store inherited rules too, and a file never comes back open to more people than those rules allow.
   - Two are left as known limits, below.
-- A fifth review, of those fixes, found six more, all reproduced. Four are closed, one mostly, and one is left on purpose. A last check added a seventh, also closed:
+- A fifth review, of those fixes, found six more, all reproduced. Four are closed, one mostly, and one is left on purpose. Two last checks added two more, also closed:
   - After the owner changed a folder's rules, even to stricter ones, a private file in it could come back open. This one was new.
   - A rule that shuts somebody out could end up in the wrong place. Windows uses the first rule that fits, so the owner could be shut out, or a guest let in.
   - Rules with a condition were taken for rules that shut people out.
   - An older file of the user's own that was edited during the task before it was moved over a saved one was replaced without a yes. This can still happen if both files have the same creation date.
   - A check of these fixes found one more, older than them: a private file that its owner had saved again since, in a program that replaces the file, came back open.
+  - The fix for that threw away the owner's newer choice of who may open a file, if it had been saved again too.
   - A program that replaces a file and keeps an old date can cause a question that isn't needed. That is the safe side, so it stays.
 - The new tests also caught a mistake by the lead: unchanged files in subfolders lost their saved access rules.
 - 2,142 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.

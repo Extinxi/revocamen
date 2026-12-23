@@ -57,6 +57,7 @@ It can't bring back online databases, cloud services, sent messages or folders y
 
 | Start here | To learn |
 | --- | --- |
+| [Guide](docs/GUIDE.md) | How to install and use the app, and what to do when something goes wrong |
 | [Design](docs/DESIGN.md) | How the parts fit together, and why they are built this way |
 | [Milestones](docs/MILESTONES.md) | What works, what's next and how each step is tested |
 | [Build log](docs/BUILD_LOG.md) | How the project was made, decision by decision |
@@ -74,6 +75,18 @@ Needs Python 3.13 or newer.
 python -m pip install pytest
 python -m pytest
 ```
+
+## Build the installer
+
+Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).
+
+```bash
+python -m pip install . pyinstaller
+python -m PyInstaller --noconfirm packaging/revocamen.spec
+iscc packaging/revocamen.iss
+```
+
+`dist/Revocamen/Revocamen.exe --self-test report.txt` tries every part on files of its own.
 
 ## The name
 
