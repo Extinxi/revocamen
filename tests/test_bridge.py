@@ -433,6 +433,7 @@ def test_storage(app: App) -> None:
         db.execute("DELETE FROM sides")
     todo = app.get("plan_clean_up", now - 3 * 86_400_000)
     assert todo["copies"] == 2 and todo["kept"] == 2
+    assert todo["newest_ms"] < time.time() * 1000
     assert app.do("clean_up", todo["token"])["freed"] > 0
     assert app.get("storage_used")["copies"] == 2
     assert "used" in app.no("clean_up", todo["token"])

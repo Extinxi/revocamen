@@ -427,7 +427,7 @@ function showSettings() {
     const clean = button('Remove copies older than', async () => {
       const plan = await call('plan_clean_up', Date.now() - Number(age.value) * 86400000);
       if (!plan.copies) { place.replaceChildren(el('p', {}, 'There is nothing that old to remove.')); return; }
-      place.replaceChildren(note('alarm', el('p', {}, `This removes ${many(plan.copies, 'old copy', 'old copies')} and frees about ${bytes(plan.frees)}. Tasks from before then can’t be undone any more. This can’t be taken back.`),
+      place.replaceChildren(note('alarm', el('p', {}, `This removes ${many(plan.copies, 'old copy', 'old copies')} and frees about ${bytes(plan.frees)}. The newest of them is from ${when(plan.newest_ms)}. Tasks from before then can’t be undone any more. This can’t be taken back.`),
         el('div', { className: 'row' }, button('Remove them', async () => { const { freed } = await follow(await call('clean_up', plan.token), place); say(`${bytes(freed)} came free.`); showSettings(); }, 'do'),
           button('Keep them', () => place.replaceChildren()))));
     });

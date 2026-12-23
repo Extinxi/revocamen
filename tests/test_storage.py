@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import write
+from conftest import windows, write
 from revocamen import app, storage, vault as vault_module
 from revocamen.restore import AFTER_NOTE, BEFORE_NOTE, apply, plan
 from revocamen.storage import DAY_NS, clean_up, plan_clean_up
@@ -96,21 +96,24 @@ def test_old_snapshots_go_and_all_others_stay_whole(
 
 def test_what_must_stay_whatever_its_date(vault: Vault, tasks: Tasks, root: Path) -> None:
     tasks.protect(root)
+    first = ids(vault)
+    date(vault, first[0], 50)
     old = versions(vault, root, 6)
-    for number, note in ((old[1], BEFORE_NOTE), (old[2], AFTER_NOTE)):
+    for number, note in ((old[1], AFTER_NOTE), (old[2], BEFORE_NOTE)):
         with closing(vault._connect()) as db, db:
             db.execute("UPDATE snapshots SET note = ? WHERE id = ?", (note, number))
-    date(vault, old[1], 20)  # restores of less and more than 30 days ago
-    date(vault, old[2], 35)
+    date(vault, old[1], 35)  # restores of more and less than 30 days ago
+    for number in old[2:]:
+        date(vault, number, 20)
     write(root / "a.txt", b"new, so that the task gets a snapshot of its own")
     task = tasks.start("tool", "session", "key", "do something")
     with tasks._transaction() as db:  # an open task that began with an old snapshot
         db.execute("UPDATE sides SET snapshot_id = ? WHERE task_id = ?", (old[3], task))
     versions(vault, root, 2, days_ago=0)
     todo = plan_clean_up(vault, tasks, ago(10))
-    assert todo.snapshots == (old[0], old[2], *old[4:6])
+    assert todo.snapshots == (*first, old[0], old[1], *old[4:6])
     clean_up(vault, tasks, todo)
-    assert {old[1], old[3]} <= set(ids(vault)) and everything_intact(vault)
+    assert {old[2], old[3]} <= set(ids(vault)) and everything_intact(vault)
 
 
 def test_each_folder_keeps_its_two_newest(vault: Vault, tasks: Tasks, tmp_path: Path) -> None:
@@ -132,10 +135,10 @@ def test_only_what_was_shown_goes_and_only_if_it_still_may(
     old = versions(vault, root, 5)
     todo = plan_clean_up(vault, tasks, ago(10))
     assert todo.snapshots == tuple(old[:3])
-    date(vault, old[1], 0)  # used again by a task that started just now
+    date(vault, old[2], 0)  # used again by a task that started just now
     versions(vault, root, 2)  # and old[3:] would be free to go now, but weren't shown
     clean_up(vault, tasks, todo)
-    assert set(old) & set(ids(vault)) == {old[1], old[3], old[4]}
+    assert set(old) & set(ids(vault)) == {old[2], old[3], old[4]}
     assert everything_intact(vault)
 
 
@@ -341,3 +344,104 @@ def test_only_one_app_at_a_time(vault: Vault) -> None:
         assert first and not second
     with app._only_one(vault) as again:
         assert again
+
+
+def test_a_restore_that_stopped_halfway_never_pushes_out_the_last_whole_copy(
+    vault: Vault, tasks: Tasks, root: Path
+) -> None:
+    whole = versions(vault, root, 3)
+    for note in (BEFORE_NOTE, BEFORE_NOTE, AFTER_NOTE):  # as `bring_back` leaves them
+        (root / "a.txt").unlink(missing_ok=True)
+        date(vault, vault.snapshot(root, note), 35)
+    todo = plan_clean_up(vault, tasks, ago(10))
+    assert whole[0] in todo.snapshots and not {*whole[1:]} & {*todo.snapshots}
+
+
+def test_a_clock_that_was_slow_does_not_make_new_copies_old(
+    vault: Vault, tasks: Tasks, root: Path
+) -> None:
+    old = versions(vault, root, 1, days_ago=2)
+    slow = versions(vault, root, 4, days_ago=400)
+    assert plan_clean_up(vault, tasks, ago(30)).snapshots == ()
+    assert plan_clean_up(vault, tasks, ago(1.5)).snapshots == (*old, *slow[:2])
+    date(vault, slow[0], -400)  # a clock that was fast for one of them
+    assert plan_clean_up(vault, tasks, ago(1.5)).snapshots == (*old, slow[1])
+
+
+def test_the_plan_tells_the_date_of_the_newest_that_would_go(
+    vault: Vault, tasks: Tasks, root: Path
+) -> None:
+    assert plan_clean_up(vault, tasks, ago(10)).newest_ns is None
+    old = versions(vault, root, 4)
+    date(vault, old[1], 20)
+    assert plan_clean_up(vault, tasks, ago(10)).newest_ns == pytest.approx(ago(20), abs=10**11)
+
+
+def test_a_task_that_waits_for_its_last_copy_keeps_its_first(
+    vault: Vault, tasks: Tasks, root: Path
+) -> None:
+    tasks.protect(root)
+    task = tasks.start("tool", "do something")
+    (first,) = (before for before, _ in tasks.snapshots(task).values())
+    with tasks._transaction() as db:
+        db.execute("UPDATE tasks SET ended_ns = 1, active_ns = 1, until_ns = 1 WHERE id = ?", (task,))
+        db.execute("UPDATE sides SET waits = 1 WHERE task_id = ?", (task,))
+    assert first in tasks.snapshots_in_use(ago(10))
+
+
+def test_who_waits_gets_a_turn_between_two_steps(vault: Vault, root: Path) -> None:
+    for number in range(40):
+        name = f"{number:064x}"
+        write(vault.folder / "objects" / name[:2] / name, b"unused")
+    other = Vault(vault.folder)
+    passed: list[int] = []
+    steps = 0
+
+    def ask() -> None:
+        first = steps
+        with other.hold(root):
+            passed.append(steps - first)
+
+    for _ in vault.sweep(at_once=1):
+        steps += 1
+        if steps == 3:
+            waiting = threading.Thread(target=ask)
+            waiting.start()
+    waiting.join(30)
+    assert passed and passed[0] <= 3
+
+
+def test_removing_everything_can_be_run_again(
+    vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    versions(vault, root, 3)
+    real, calls = vault_module._remove, []
+
+    def stopped(path: str) -> int:
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(path)
+
+    monkeypatch.setattr(vault_module, "_remove", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        storage.remove_everything(vault)
+    monkeypatch.setattr(vault_module, "_remove", lambda _: 0)  # another program has them open
+    with pytest.raises(VaultError, match="in use"):
+        app._remove_copies(vault.folder)
+    monkeypatch.setattr(vault_module, "_remove", real)
+    assert app._remove_copies(vault.folder) == 0 and not vault.folder.exists()
+
+
+@windows
+def test_nothing_is_removed_through_a_link_or_among_the_locks(
+    vault: Vault, tasks: Tasks, tmp_path: Path, junction
+) -> None:
+    mine = write(vault.folder / "locks" / "my notes.txt", b"mine")
+    name = "ab" + "0" * 62
+    theirs = write(tmp_path / "elsewhere" / name, b"another vault's")
+    junction(vault.folder / "objects" / "ab", tmp_path / "elsewhere")
+    clean_up(vault, tasks, plan_clean_up(vault, tasks, ago(10)))
+    storage.remove_everything(vault)
+    assert theirs.exists() and mine.exists()
+    assert (vault.folder / "objects" / "ab").exists()

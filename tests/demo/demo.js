@@ -36,7 +36,7 @@
     job: () => { job.steps -= 1; return { id: 1, name: job.name, state: job.steps > 0 ? 'running' : 'done', message: 'Looking at each change', done: 6 - job.steps, total: 6, can_stop: job.name === 'check', result: job.result }; },
     storage_used: () => ({ bytes: 1.84e9, copies: 41, oldest_ms: now - 3e9, place: 'C:\\ProgramData\\Revocamen' }),
     restores: () => [{ id: 1, task: 4, folder: folder.path, done_ms: now - 3e5 }],
-    plan_clean_up: () => ({ token: 'c', copies: 12, frees: 3.2e8, kept: 2 }),
+    plan_clean_up: () => ({ token: 'c', copies: 12, frees: 3.2e8, kept: 2, newest_ms: now - 95 * 864e5 }),
   };
   const api = {};
   for (const [name, make] of Object.entries(answers)) api[name] = async (...given) => ({ ok: true, data: make(...given) });

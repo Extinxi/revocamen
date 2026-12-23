@@ -401,13 +401,14 @@ class Tasks:
         return found
 
     def snapshots_in_use(self, since_ns: int) -> set[int]:
-        """Return the snapshots of every task that hasn't ended, or whose changes run past
-        `since_ns`. Clean-up must leave them."""
+        """Return the snapshots of every task that hasn't ended, still waits for its last
+        copy, or whose changes run past `since_ns`. Clean-up must leave them."""
         with self._transaction() as db:
             rows = db.execute(
                 "SELECT snapshot_id FROM sides JOIN tasks ON tasks.id = sides.task_id "
                 "WHERE snapshot_id IS NOT NULL "
-                "AND (ended_ns IS NULL OR until_ns >= ? OR active_ns >= ?)",
+                "AND (ended_ns IS NULL OR until_ns >= ? OR active_ns >= ? OR tasks.id IN "
+                "(SELECT task_id FROM sides WHERE waits = 1))",
                 (since_ns, since_ns),
             )
             return {snapshot_id for (snapshot_id,) in rows}

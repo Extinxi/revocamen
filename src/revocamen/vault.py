@@ -62,6 +62,9 @@ else:
 # the start of a snapshot are not trusted by the next one.
 CLOCK_MARGIN_NS = 2_000_000_000
 
+# How long to wait between two tries to get a lock, in seconds.
+POLL = 0.05
+
 # How often to try to open a saved copy that is locked, a twentieth of a second apart.
 OPEN_ATTEMPTS = 20
 
@@ -486,6 +489,9 @@ class Vault:
         """
         ids = [(snapshot_id,) for snapshot_id in set(snapshot_ids)]
         with closing(self._connect()) as db, db:
+            # Contents are deleted after this, so it must be on the disk by then, even if
+            # the power goes.
+            db.execute("PRAGMA synchronous = EXTRA")
             for table, column in (
                 ("files", "snapshot_id"),
                 ("folders", "snapshot_id"),
@@ -494,7 +500,7 @@ class Vault:
             ):
                 db.executemany(f"DELETE FROM {table} WHERE {column} = ?", ids)
 
-    def sweep(self, at_once: int = 200) -> Iterator[int]:
+    def sweep(self, at_once: int = 1000) -> Iterator[int]:
         """Remove the contents that no snapshot uses, and unfinished copies that a crash
         left. Gives the number of bytes that came free after each short step.
 
@@ -528,21 +534,28 @@ class Vault:
                     if sha256 not in used
                 )
             yield freed
+            # Who waits looks every POLL seconds, and must get a chance to go first.
+            time.sleep(POLL * 3)
 
     def delete_all(self) -> None:
-        """Delete all that the vault made in its folder. See `storage.remove_everything`."""
-        for name in sorted(DATABASE_FILES):
-            with suppress(FileNotFoundError):
-                os.unlink(os.path.join(self._folder, name))
+        """Delete all that the vault made in its folder. See `storage.remove_everything`.
+
+        The list of snapshots goes last. Without it this can't be opened as a vault, so
+        being stopped earlier would leave private copies that nobody can remove.
+        """
         for path in [*map(self._content_path, self._stored()), *self._unfinished()]:
             _remove(path)
+        if any(True for _ in self._stored()) or self._unfinished():
+            raise VaultError("Some saved copies are in use by another program. Try again later.")
+        for name in sorted(DATABASE_FILES, key=lambda name: name.startswith("vault.db")):
+            with suppress(FileNotFoundError):
+                os.unlink(os.path.join(self._folder, name))
         for name in os.listdir(self._locks):
-            if name != "all":  # held right now, so it goes last
+            if re.fullmatch(r"[0-9a-f]{32}|app", name):  # "all" is held right now
                 _remove(os.path.join(self._locks, name))
-        for folder in [*os.scandir(self._objects)]:
-            if re.fullmatch(r"[0-9a-f]{2}", folder.name):
-                with suppress(OSError):  # it isn't empty
-                    os.rmdir(folder.path)
+        for folder in self._content_folders():
+            with suppress(OSError):  # it isn't empty
+                os.rmdir(os.path.join(self._objects, folder))
         for path in (self._objects, self._incoming):
             with suppress(OSError):
                 os.rmdir(path)
@@ -556,11 +569,20 @@ class Vault:
         return total
 
     def _stored(self) -> Iterator[str]:
-        for folder in os.listdir(self._objects):
-            if re.fullmatch(r"[0-9a-f]{2}", folder):
-                for name in os.listdir(os.path.join(self._objects, folder)):
-                    if re.fullmatch(r"[0-9a-f]{64}", name) and name.startswith(folder):
-                        yield name
+        for folder in self._content_folders():
+            for name in os.listdir(os.path.join(self._objects, folder)):
+                if re.fullmatch(r"[0-9a-f]{64}", name) and name.startswith(folder):
+                    yield name
+
+    def _content_folders(self) -> list[str]:
+        """The folders that hold contents. A link leads to files that aren't ours."""
+        with os.scandir(self._objects) as found:
+            return [
+                folder.name
+                for folder in found
+                if re.fullmatch(r"[0-9a-f]{2}", folder.name)
+                and not is_link(folder.stat(follow_symlinks=False))
+            ]
 
     def _unfinished(self) -> Iterable[str]:
         names = os.listdir(self._incoming)
@@ -573,6 +595,7 @@ class Vault:
 
     def _rows(self, select: str, snapshot_id: int) -> list[tuple]:
         with closing(self._connect()) as db:
+            db.execute("BEGIN")  # one view of both, in case it is removed in between
             known = db.execute("SELECT 1 FROM snapshots WHERE id = ?", (snapshot_id,))
             if known.fetchone() is None:
                 # An empty answer would read as "every file was deleted".
@@ -783,7 +806,7 @@ def _system_lock(
         while (taken := _try_lock(handle, shared, slots == "all")) is None:
             if time.monotonic() >= deadline:
                 raise VaultError(busy)
-            time.sleep(0.05)
+            time.sleep(POLL)
         try:
             yield
         finally:

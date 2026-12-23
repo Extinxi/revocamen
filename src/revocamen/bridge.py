@@ -473,6 +473,7 @@ class Bridge:
             "copies": len(found.snapshots),
             "frees": found.frees,
             "kept": found.kept,
+            "newest_ms": None if found.newest_ns is None else found.newest_ns // 1_000_000,
         }
 
     @_safe
