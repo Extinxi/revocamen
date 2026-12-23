@@ -40,7 +40,7 @@ protected folders ──watcher + scan──▶ vault ────────�
 - **Real copies in the vault.** Contents are stored once per hash. Compression waits until disk use is a measured problem.
 - **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later.
 - **No admin rights in the first version.**
-- **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. One local-model tool follows, chosen from the research.
+- **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Goose is next: its hooks pass the request, tool, path and command in much the same way, and it runs local models. Whether they work on Windows still needs a test.
 - **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
 
 ## Checker
