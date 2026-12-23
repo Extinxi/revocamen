@@ -68,9 +68,6 @@ OPEN_ATTEMPTS = 20
 # How long to wait for another restore or snapshot of the same folder, in seconds.
 WAIT = 60.0
 
-# How often to try to open a saved copy that is locked, a twentieth of a second apart.
-OPEN_ATTEMPTS = 20
-
 # How many restores and snapshots of different folders can run at once.
 SLOTS = 64
 

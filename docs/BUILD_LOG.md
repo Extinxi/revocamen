@@ -11,6 +11,29 @@ What was done, why, and what was learned. Newest first.
 - It mostly mistakes necessary follow-up work for extras, such as splitting a slide after making the text bigger.
 - So the model sets the labels. Still open: how well it does when the app writes the descriptions.
 
+## 2026-12-23: Milestone 7, staged accidents
+
+- 20 invented accidents, after kinds that people reported, run on throwaway files. Revocamen put everything right in 19. In number 19 a file had become a folder with the same name. Revocamen leaves that alone on purpose, says so, and still has the saved copy.
+- git, used as people often use it, put everything right in 4. Most of the others hit ignored files, uncommitted work or folders outside the repository. The [accidents page](../accidents/README.md) says how to read this.
+- Not measured: the undo in Claude Code and in other apps.
+
+## 2026-12-23: Milestone 6, package
+
+- PyInstaller makes one folder with two programs, the app and the hook. The folder takes 30 MB, and the hook starts in about 0.1 s.
+- Inno Setup makes the installer. It needs no administrator.
+- The uninstaller first takes our lines out of Claude Code's settings, or Claude Code would try to start a missing program at every request. It then asks about the saved copies. Without an answer they stay.
+- GitHub's clean Windows installs it, installs it again over itself, runs the self-test, connects Claude Code and uninstalls it. The settings file came back byte for byte.
+- Not tested: a person clicking through the installer, the question about the saved copies, and Windows 10. The installer isn't signed, so Windows can warn about it.
+
+## 2026-12-23: Milestone 5, app window
+
+- The window is a local page in pywebview. It opens no port and loads nothing from the internet, and it can name things only by id.
+- Tried in the real window, from first start to an undo and the undo of that. File contents and names with HTML in them stayed text.
+- Clean-up of old copies is the only code that deletes saved copies. It shows what would go, and removes only that.
+- Under load, reading a saved copy sometimes failed while another program stored the same content. No copy was lost: Windows locks the file for a moment. Reading now waits up to a second. The problem was there since milestone 1.
+- If other programs take snapshots without any pause, clean-up gives up after a minute and says so.
+- Not tested: a person who hasn't seen it before, and a screen reader.
+
 ## 2026-12-23: Milestone 3, tasks
 
 - Claude Code starts a small program at both ends of each turn. It writes the event down before it copies anything, so being stopped leaves a task that says what is missing.
