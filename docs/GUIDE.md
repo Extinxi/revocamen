@@ -30,8 +30,8 @@ Revocamen saves your folders before and after an AI works in them. You see what 
 
 | Label | What it means |
 | --- | --- |
-| As you asked | The request asks for it |
-| Needed | Not mentioned, but the request can't be done without it |
+| Asked for | The request asks for it |
+| Needed for it | Not mentioned, but the request can't be done without it |
 | Not asked for | Nothing in the request explains it |
 | Unsure | The checks disagreed, so look yourself |
 
