@@ -526,6 +526,24 @@ class Vault:
                 )
             yield freed
 
+    def delete_all(self) -> None:
+        """Delete all that the vault made in its folder. See `storage.remove_everything`."""
+        for name in sorted(DATABASE_FILES):
+            with suppress(FileNotFoundError):
+                os.unlink(os.path.join(self._folder, name))
+        for path in [*map(self._content_path, self._stored()), *self._unfinished()]:
+            _remove(path)
+        for name in os.listdir(self._locks):
+            if name != "all":  # held right now, so it goes last
+                _remove(os.path.join(self._locks, name))
+        for folder in [*os.scandir(self._objects)]:
+            if re.fullmatch(r"[0-9a-f]{2}", folder.name):
+                with suppress(OSError):  # it isn't empty
+                    os.rmdir(folder.path)
+        for path in (self._objects, self._incoming):
+            with suppress(OSError):
+                os.rmdir(path)
+
     def size(self) -> int:
         """Return how many bytes the saved contents and the list take."""
         total = 0

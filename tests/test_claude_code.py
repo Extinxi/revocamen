@@ -13,6 +13,7 @@ from revocamen.claude_code import (
     MARK,
     SettingsError,
     add_hooks,
+    connected,
     hook_command,
     remove_hooks,
 )
@@ -245,3 +246,19 @@ def test_command_for_the_hook(tmp_path: Path) -> None:
     command = hook_command(tmp_path / "my vault")
     assert command[1:4] == ["-P", "-m", MARK]
     assert command[-1] == str(tmp_path / "my vault")
+
+
+def test_the_installed_program_starts_its_own_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "Revocamen.exe"))
+    command = hook_command(tmp_path / "my vault")
+    assert command == [
+        str(tmp_path / "revocamen-hook.exe"), "revocamen.hook", str(tmp_path / "my vault")
+    ]  # fmt: skip
+    settings = tmp_path / "settings.json"
+    assert add_hooks(settings, command) and connected(settings, command)
+    monkeypatch.undo()
+    assert not connected(settings, hook_command(tmp_path / "my vault"))
+    assert remove_hooks(settings) and not settings.exists()

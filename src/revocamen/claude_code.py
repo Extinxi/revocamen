@@ -18,6 +18,7 @@ from revocamen.vault import keep_rules
 
 # An entry is ours if this is one of its arguments.
 MARK = "revocamen.hook"
+HOOK_PROGRAM = "revocamen-hook.exe"
 COPY_ENDING = ".before-revocamen"
 EXTRA_SECONDS = 10  # how much later than the hook itself Claude Code gives up
 
@@ -27,10 +28,14 @@ class SettingsError(Exception):
 
 
 def hook_command(vault: Path) -> list[str]:
-    """Return the command that runs our hook with this Python and the vault in `vault`.
+    """Return the command that runs our hook with this Python and the vault in `vault`, or
+    with the installed program if this is that.
 
     See `revocamen.hook` for why -P is needed. Never fails.
     """
+    if getattr(sys, "frozen", False):
+        # The program ignores MARK. It is there so that the entry is known as ours.
+        return [str(Path(sys.executable).with_name(HOOK_PROGRAM)), MARK, str(vault)]
     return [sys.executable, "-P", "-m", MARK, str(vault)]
 
 

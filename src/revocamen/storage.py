@@ -71,6 +71,20 @@ def clean_up(
     return freed
 
 
+def remove_everything(vault: Vault) -> None:
+    """Delete every saved copy and list, for good. Only for when Revocamen is removed.
+
+    Files in the folder that the vault didn't make stay, and so does the folder then.
+
+    Raises VaultError if a restore or snapshot runs for more than a minute, and OSError if
+    a list is in use by another program. What is left can be removed by running it again.
+    """
+    with vault.hold_all():
+        # The lists go first. Contents without a list are of no use to anybody, but a list
+        # without its contents would promise copies that aren't there.
+        vault.delete_all()
+
+
 def _choose(vault: Vault, tasks: Tasks, before_ns: int) -> tuple[set[int], int]:
     now = time.time_ns()
     # A snapshot can be used again by a new task, which then gives it a new date. So one

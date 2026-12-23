@@ -1,6 +1,11 @@
 """Opens the app window.
 
     python -m revocamen.app [vault folder]
+    python -m revocamen.app --self-test       tries every part on files of its own
+    python -m revocamen.app --disconnect      takes our hooks out of Claude Code
+    python -m revocamen.app --remove-copies   deletes every saved copy, without asking
+
+The last two are for the uninstaller, which asks first.
 
 It must never open a port, load anything from the internet, or run twice on the same
 vault: a second start only brings the first window to the front.
@@ -10,11 +15,14 @@ import ctypes
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from revocamen.bridge import Bridge
+from revocamen.claude_code import SettingsError, remove_hooks
 from revocamen.hook import DEFAULT_VAULT
+from revocamen.self_test import self_test
+from revocamen.storage import remove_everything
 from revocamen.vault import Vault, VaultError, hold_file
 
 TITLE = "Revocamen"
@@ -25,23 +33,31 @@ STILL_WORKING = "Files are being saved or put back. Wait until that is done, the
 
 def main(arguments: list[str]) -> int:
     """Run the app until its window is closed. Returns the exit code."""
-    # Imported here, so that tests of the rest don't need a screen.
-    import webview
-
     try:
+        if arguments[:1] == ["--self-test"]:
+            return self_test(Path(arguments[1]))
+        if arguments == ["--disconnect"]:
+            remove_hooks(settings_file())
+            return 0
+        if arguments == ["--remove-copies"]:
+            return _remove_copies(DEFAULT_VAULT)
         vault = Vault(Path(arguments[0]) if arguments else DEFAULT_VAULT)
         with _only_one(vault) as first:
             if not first:
                 _bring_to_front()
                 return 0
-            return _run(webview, vault)
-    except (VaultError, OSError) as error:
-        text = str(error) if isinstance(error, VaultError) else "The saved copies can't be opened."
+            return _run(vault)
+    except (VaultError, SettingsError, OSError) as error:
+        text = "The saved copies can't be opened." if isinstance(error, OSError) else str(error)
         _message(text)
         return 1
 
 
-def _run(webview, vault: Vault) -> int:
+def _run(vault: Vault) -> int:
+    # Imported here, so that tests of the rest don't need a screen.
+    import webview
+
+    _tell_the_installer()
     window = None
 
     def pick_folder() -> str | None:
@@ -64,8 +80,25 @@ def _run(webview, vault: Vault) -> int:
 
     window.events.closing += closing
     # Private mode keeps nothing of what the page shows on disk.
-    webview.start(http_server=False, private_mode=True, debug=False)
+    webview.start(gui="edgechromium", http_server=False, private_mode=True, debug=False)
     return 0
+
+
+def _remove_copies(folder: Path) -> int:
+    # Opening a vault that isn't there would make one.
+    if (folder / "vault.db").exists():
+        vault = Vault(folder)
+        remove_everything(vault)
+        for path in (folder / "locks" / "all", folder / "locks", folder):
+            with suppress(OSError):  # something in it isn't ours
+                path.rmdir() if path.is_dir() else path.unlink()
+    return 0
+
+
+def _tell_the_installer() -> None:
+    """Hold a name that the installer looks for, so that it asks to close the app first."""
+    if os.name == "nt":
+        ctypes.WinDLL("kernel32").CreateMutexW(None, False, "RevocamenIsRunning")
 
 
 def settings_file() -> Path:

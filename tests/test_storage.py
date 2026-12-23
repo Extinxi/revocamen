@@ -3,12 +3,13 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
 from conftest import write
-from revocamen import storage, vault as vault_module
+from revocamen import app, storage, vault as vault_module
 from revocamen.restore import AFTER_NOTE, BEFORE_NOTE, apply, plan
 from revocamen.storage import DAY_NS, clean_up, plan_clean_up
 from revocamen.tasks import Tasks
@@ -33,7 +34,7 @@ def tasks(vault: Vault) -> Tasks:
 
 
 def date(vault: Vault, snapshot_id: int, days_ago: float) -> None:
-    with vault._connect() as db:
+    with closing(vault._connect()) as db, db:
         db.execute(
             "UPDATE snapshots SET started_ns = ? WHERE id = ?",
             (time.time_ns() - int(days_ago * DAY_NS), snapshot_id),
@@ -84,7 +85,7 @@ def test_old_snapshots_go_and_all_others_stay_whole(
     assert everything_intact(vault)
     used = {e.sha256 for n in old[2:] for e in vault.entries(n).values()}
     assert stored(vault) == used
-    with vault._connect() as db:
+    with closing(vault._connect()) as db, db:
         for table in ("files", "folders", "skipped"):
             assert not db.execute(
                 f"SELECT 1 FROM {table} WHERE snapshot_id NOT IN (SELECT id FROM snapshots)"
@@ -97,7 +98,7 @@ def test_what_must_stay_whatever_its_date(vault: Vault, tasks: Tasks, root: Path
     tasks.protect(root)
     old = versions(vault, root, 6)
     for number, note in ((old[1], BEFORE_NOTE), (old[2], AFTER_NOTE)):
-        with vault._connect() as db:
+        with closing(vault._connect()) as db, db:
             db.execute("UPDATE snapshots SET note = ? WHERE id = ?", (note, number))
     date(vault, old[1], 20)  # restores of less and more than 30 days ago
     date(vault, old[2], 35)
@@ -311,3 +312,31 @@ def test_size_counts_contents_and_the_list(vault: Vault, root: Path) -> None:
     vault.snapshot(root)
     assert vault.size() - empty >= 300_000
     assert vault_module.SLOTS == 64
+
+
+def test_removing_everything_leaves_only_what_is_not_ours(
+    vault: Vault, tasks: Tasks, root: Path
+) -> None:
+    versions(vault, root, 3)
+    mine = write(vault.folder / "objects" / "my notes.txt", b"mine")
+    storage.remove_everything(vault)
+    left = {path.name for path in vault.folder.rglob("*") if path.is_file()}
+    assert left == {"my notes.txt", "all"} and mine.read_bytes() == b"mine"
+    assert (root / "a.txt").exists()
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_the_uninstaller_removes_the_whole_vault_or_nothing(tmp_path: Path, there: bool) -> None:
+    folder = tmp_path / "vault"
+    if there:
+        write(tmp_path / "project" / "a.txt", b"one")
+        Tasks(Vault(folder)).protect(tmp_path / "project")
+    assert app._remove_copies(folder) == 0
+    assert not folder.exists() and (tmp_path / "project").exists() == there
+
+
+def test_only_one_app_at_a_time(vault: Vault) -> None:
+    with app._only_one(vault) as first, app._only_one(Vault(vault.folder)) as second:
+        assert first and not second
+    with app._only_one(vault) as again:
+        assert again
