@@ -8,6 +8,7 @@ What was done, why, and what was learned. Newest first.
 - Kept: black and white, and one colour each for "not asked for" and "unsure". New: cards with rounded edges, tasks by day, filters with counts instead of a separate overview, and settings in five parts. Explanations that only matter once are folded away or moved to the guide.
 - Added only what people would look for: light or dark, notifications on or off, and a link to the project page. The page is opened in the browser, so the app itself still loads nothing from the internet.
 - The icon lost its white tile. A pinned program has one icon for light and dark taskbars, so the white raven has a thin dark edge: it can't be seen on a dark taskbar, and gives the raven its shape on a light one. The icons of the window and by the clock can change, so they are plain white or plain black, and follow Windows' theme.
+- Pressing every button in the real window found two faults: short messages covered the Next button, so they are at the top now, and in a large window the title of a task stood too far to the left.
 
 ## 2026-12-23: Going public
 

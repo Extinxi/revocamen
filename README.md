@@ -73,6 +73,8 @@ flowchart LR
 3. The checker labels each change. The model can only label; it can't touch files.
 4. You decide what to put back.
 
+![The list of tasks: each one says whether something needs a look](docs/assets/tasks.png)
+
 | See what changed | Undo it, and undo the undo |
 | --- | --- |
 | ![The old and new lines of a file that nobody asked to change](docs/assets/compare.png) | ![The page after an undo, with a button to take it back](docs/assets/undone.png) |

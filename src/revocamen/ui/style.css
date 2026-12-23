@@ -97,7 +97,7 @@ button:disabled { opacity: .45; cursor: default; }
 
 /* One task */
 .back { margin-block-end: 12px; }
-.request { font-size: 20px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; max-height: 11em; overflow: auto; }
+.request { font-size: 20px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 0 8px; max-height: 11em; overflow: auto; }
 .note { border-radius: var(--round); padding: 12px 16px; margin-block: 12px; background: var(--chosen); overflow-wrap: anywhere; }
 .note.alarm { background: var(--alarm-back); color: var(--ink); }
 .note.doubt { background: var(--doubt-back); }
@@ -159,7 +159,8 @@ code { font: 13px "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere;
 .steps b { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--chosen); font-size: 13px; font-weight: 600; }
 .steps [aria-current] { color: var(--ink); font-weight: 600; }
 .steps [aria-current] b { background: var(--press); color: var(--on-press); }
-#says { position: fixed; right: 20px; bottom: 20px; max-width: 420px; }
+/* At the top, because the buttons that lead on are at the bottom right. */
+#says { position: fixed; right: 20px; top: 16px; max-width: 420px; }
 #says div { background: var(--press); color: var(--on-press); padding: 11px 16px; border-radius: var(--round-small); margin-top: 8px; box-shadow: 0 4px 18px rgb(0 0 0 / .18); }
 
 @media (max-width: 760px) {
