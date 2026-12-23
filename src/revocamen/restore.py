@@ -40,7 +40,15 @@ from revocamen.scan import (
     read_once,
     real_path,
 )
-from revocamen.vault import WAIT, Vault, VaultError, has_own_rules, lets_in_more, set_rules
+from revocamen.vault import (
+    WAIT,
+    Vault,
+    VaultError,
+    has_own_rules,
+    lets_in_more,
+    own_rules_differ,
+    set_rules,
+)
 
 CHANGED_REASON = "It changed after it was last checked, so it was left alone"
 FULL_REASON = "The disk was full before its turn came"
@@ -425,7 +433,10 @@ def _wanted(vault: Vault, before_id: int, after_id: int) -> list[_Want]:
             # putting a new file in place, and Windows can give that one the old file's
             # creation date. But then its content was written during the task.
             replaced = same_file and after.file_id != before.file_id
-            foreign = replaced and after.mtime_ns < started_ns and is_older(after)
+            saved_by_program = after and (
+                after.mtime_ns >= started_ns and after.born_ns == before.born_ns
+            )
+            foreign = replaced and not saved_by_program and is_older(after)
             reason = OLDER_REASON if foreign else ""
             swapped = replaced and after.file_id in saved_files
             writes.append(_Want("write", before, in_place, reason, moved_to, swapped))
@@ -547,18 +558,23 @@ def _any_holds(top: str, paths: list[str], sha256: str | None) -> bool:
 
 def _rules_for(want: _Want, saved: Mapping[str, Entry]) -> str | None:
     """The access rules for a file that is put back, or None if they are unknown. Rules
-    that somebody changed after the task are newer work, so they stay."""
-    if want.moved_to:
+    that somebody gave the file itself after the task are newer work, so they stay. If
+    only its folder's rules changed, the file never gets more open than it was saved."""
+    if want.moved_to and want.moved_to.rules is not None:
         moved = saved.get(path_key(want.moved_to.path))
-        if moved and moved.rules is not None and moved.rules != want.moved_to.rules:
-            return moved.rules
+        if moved and moved.rules is not None:
+            by_hand = own_rules_differ(moved.rules, want.moved_to.rules)
+            by_folder = moved.rules != want.moved_to.rules and want.entry.rules is not None
+            if by_hand or (by_folder and not lets_in_more(moved.rules, want.entry.rules)):
+                return moved.rules
     here = saved.get(want.key)
     if here is None or here.rules is None:
         return want.entry.rules
     if want.after is None:  # the task had left no file here, so this one is newer
         newer = os.name == "nt" and has_own_rules(here.rules)
     else:
-        newer = here.rules != want.after.rules
+        then = want.after.rules  # None if they couldn't be read, so nothing is known
+        newer = then is not None and own_rules_differ(here.rules, then)
         if not newer and not want.swapped and want.entry.rules is not None:
             # Somebody may have made it private during the task. If the task made it more
             # open, that is undone.
