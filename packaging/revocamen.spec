@@ -13,7 +13,9 @@ SOURCE = ROOT / "src"
 DATA = [
     (str(SOURCE / "revocamen" / "ui"), "revocamen/ui"),
     (str(SOURCE / "revocamen" / "prompts"), "revocamen/prompts"),
-    (str(ROOT / "docs" / "assets" / "raven.ico"), "revocamen"),  # for the icon by the clock
+    # The ravens that the app picks from by itself. ICON is the program's own.
+    (str(ROOT / "docs" / "assets" / "raven-white.ico"), "revocamen"),
+    (str(ROOT / "docs" / "assets" / "raven-black.ico"), "revocamen"),
     (str(make()), "revocamen"),  # guide.html
     (str(make_licenses()), "."),  # licenses.txt
 ]

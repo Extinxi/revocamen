@@ -5,6 +5,7 @@
 The first public version. The app works as in 1.0.0.
 
 - A license: free to use and change for yourself, not to be sold or uploaded elsewhere. The licenses of all included libraries are in the installed folder.
+- The icon is only the raven, without a white box. By the clock and on the window it is white on dark and black on light, and follows Windows by itself.
 - Code of conduct, and templates for issues and pull requests.
 
 ## 1.0.0

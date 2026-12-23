@@ -9,19 +9,12 @@ of it is imported before that, so that tests can import this file anywhere.
 """
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
+
+from revocamen.icons import TASKBAR, icon_file, is_light
 
 NAME = "Revocamen"
 SECONDS = 10  # Windows uses its own time for this since Windows Vista
-
-
-def icon_file() -> Path:
-    """Our raven: beside this file in the package, or in `docs` when run from the source."""
-    packed = Path(__file__).with_name("raven.ico")
-    if packed.is_file():
-        return packed
-    return Path(__file__).resolve().parents[2] / "docs" / "assets" / "raven.ico"
 
 
 class Tray:
@@ -41,6 +34,7 @@ class Tray:
         from System.Drawing import Font, FontStyle
 
         self._forms = WinForms
+        self._form = form
         self._on_click: Callable[[], object] = on_open
 
         self._menu = WinForms.ContextMenuStrip()
@@ -71,6 +65,10 @@ class Tray:
         no_picture = getattr(self._forms.ToolTipIcon, "None")
         self._icon.ShowBalloonTip(SECONDS * 1000, title, text, no_picture)
 
+    def follow_theme(self) -> None:
+        """Change to the raven that fits the taskbar now."""
+        self._icon.Icon = self._picture(self._form)
+
     def remove(self) -> None:
         """Take the icon away. Without this, Windows shows a dead one until the mouse
         passes over it. May be called again."""
@@ -81,6 +79,6 @@ class Tray:
         from System.Drawing import Icon
 
         try:
-            return Icon(str(icon_file()), self._forms.SystemInformation.SmallIconSize)
+            return Icon(str(icon_file(is_light(TASKBAR))), self._forms.SystemInformation.SmallIconSize)
         except Exception:  # noqa: BLE001 - an icon without our picture is better than none
             return form.Icon

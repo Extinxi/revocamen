@@ -7,6 +7,7 @@ What was done, why, and what was learned. Newest first.
 - License: the owner wants people to use it for free, but not to sell it, repackage it or upload it as their own. MIT and other open source licenses allow all of that, so Revocamen has a license of its own, like VESTIGIUM. That makes it source-available, not open source.
 - The name was looked up on the web, GitHub, PyPI and npm. Nothing else is called Revocamen. That isn't a full trademark search.
 - The whole history was searched for private paths, names, keys and real files. Only invented keys in tests turned up.
+- **The icon lost its white box.** The owner saw it on a dark taskbar and wanted only the raven. An app can change the icons of its window and by the clock, so those follow Windows' theme. A pinned icon comes from the program file and can't change, so that one is white with a thin dark edge, which shows on both.
 - The installer holds other people's libraries, and most of their licenses ask for the text to go along. Version 1.0.0 lacked it. The build now collects the texts, and stops if one is missing. Looking through the installed folder showed two more gaps: the libraries inside Python, such as OpenSSL, had no texts, and a piece of setuptools came along for no reason.
 
 ## 2026-12-23: Version 1.0

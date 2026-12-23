@@ -26,6 +26,8 @@ UninstallDisplayIcon={app}\Revocamen.exe
 WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
+; Makes Windows read the icons again, or the taskbar keeps showing the one from before.
+ChangesAssociations=yes
 
 [Tasks]
 Name: desktopicon; Description: "Make a shortcut on the desktop"; Flags: unchecked

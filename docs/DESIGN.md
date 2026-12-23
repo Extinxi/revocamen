@@ -39,6 +39,7 @@ protected folders ──────scan──────▶ vault ────
 | `storage` | Shows how much room the copies take, and removes old ones when the person asks. |
 | `watch` | Checks new tasks by itself, one at a time, while the app runs. |
 | `tray` | The icon by the clock and the notifications. |
+| `icons` | Picks the white or the black raven, and changes it when Windows' theme changes. |
 | `startup` | Starts the app with Windows, if the person turned that on. |
 | `app` | Opens the window, once, and decides what closing and quitting mean. |
 | `ui` | Timeline, task page, compare view, restore, settings. |

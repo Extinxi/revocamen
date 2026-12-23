@@ -31,6 +31,7 @@ from revocamen import startup
 from revocamen.bridge import Bridge
 from revocamen.claude_code import SettingsError, remove_hooks
 from revocamen.hook import DEFAULT_VAULT
+from revocamen.icons import WindowIcons
 from revocamen.self_test import self_test
 from revocamen.storage import remove_everything
 from revocamen.tray import Tray
@@ -211,6 +212,7 @@ class _Window:
         self._form: Any = None
         self._handle = 0
         self._tray: Tray | None = None
+        self._icons: WindowIcons | None = None
         self.has_icon = False
 
     def attach(self, running: Running) -> None:
@@ -235,6 +237,8 @@ class _Window:
         with suppress(Exception):  # the app works without an icon, but then never hides
             self._tray = Tray(self._form, running.open, running.quit)
             self.has_icon = True
+        with suppress(Exception):  # the program's own icon is there without it
+            self._icons = WindowIcons(self._form, self._follow_theme)
 
     def show(self) -> None:
         def work() -> None:
@@ -293,10 +297,18 @@ class _Window:
         """At once, because the form's queue may never be read again. `closing` and
         FormClosed both call it on the form's thread."""
         self.has_icon = False
+        icons, self._icons = self._icons, None
+        if icons is not None:
+            with suppress(Exception):
+                icons.stop()
         tray, self._tray = self._tray, None
         if tray is not None:
             with suppress(Exception):
                 tray.remove()
+
+    def _follow_theme(self) -> None:
+        if self._tray is not None:
+            self._tray.follow_theme()
 
     def _post(self, work: Callable[[], object]) -> None:
         from System import Func, Type
