@@ -2,6 +2,22 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: Milestone 2, restore
+
+- `changes` compares two snapshots and `restore` puts chosen files back. Every restore saves the current state first, so it can be undone in the same way.
+- An independent review of milestone 1 found five holes in the vault, after both the author and the lead had approved it. The lead reproduced all five:
+  - A vault path ending in a space or dot changed who could open the folder next to it.
+  - Folders inside the vault could stay open to other users.
+  - Any `vault.db` file or `objects` folder was taken for a vault, and its access was changed.
+  - Putting back a private file made it readable for everyone who could open its folder.
+  - Two files with the same size and date that swapped names were not noticed. Snapshots now store file IDs.
+- All five are closed, each with its own test.
+- A protected folder that was deleted completely can be brought back.
+- 758 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
+- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test.
+- Not tested: a disk that is really full, a power cut, real OneDrive folders, network folders and a second real Windows user.
+- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A deleted file comes back with its folder's access rules.
+
 ## 2026-12-23: Milestone 1, vault and scan
 
 - A second Claude account wrote the code. The lead reviewed every line, ran it on Windows and sent it back once.

@@ -1,0 +1,589 @@
+"""Puts chosen files back as they were in an earlier snapshot.
+
+It must never overwrite or remove content that the vault doesn't hold a checked copy
+of, touch newer work without being told to, follow a link out of the protected folder,
+or call a file restored without reading it back.
+"""
+
+import errno
+import os
+import sqlite3
+import stat
+import time
+from collections.abc import Collection, Iterable
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from revocamen.changes import (
+    SAME_NAME_REASON,
+    by_key,
+    compare,
+    folders_above,
+    path_key,
+    why_left_out,
+)
+from revocamen.scan import (
+    CHANGING_REASON,
+    CLOUD_REASON,
+    LINK_REASON,
+    RETRY_DELAY,
+    TRIES,
+    CannotRead,
+    Entry,
+    FileChanged,
+    is_cloud_only,
+    is_link,
+    long_path,
+    read_once,
+    real_path,
+)
+from revocamen.vault import Vault, VaultError
+
+CHANGED_REASON = "It changed after the restore had started, so it was left alone"
+FULL_REASON = "The disk was full before its turn came"
+SWAP_REASON = "A file and a folder have swapped places here, so both were left alone"
+
+# Not every "disk full" code from Windows is translated to ENOSPC.
+FULL_ERRNO = {errno.ENOSPC, errno.EDQUOT}
+FULL_WINERROR = {39, 112, 1295}
+
+Action = Literal["write", "remove"]
+State = Literal["ready", "done", "conflict", "refused"]
+Status = Literal["restored", "removed", "already", "skipped", "failed"]
+
+
+@dataclass(frozen=True)
+class Step:
+    """One file to write or remove, and how it looked when the plan was made."""
+
+    path: str
+    action: Action
+    entry: Entry  # content to write, or the content expected before removal
+    state: State
+    reason: str  # plain words; empty when ready
+
+
+@dataclass(frozen=True)
+class Plan:
+    """What `apply` would do to go from one snapshot back to the other."""
+
+    root: Path
+    before_id: int
+    after_id: int
+    steps: list[Step]
+
+
+@dataclass(frozen=True)
+class FileResult:
+    path: str
+    status: Status
+    reason: str
+
+
+@dataclass(frozen=True)
+class Report:
+    """What happened to each step of a plan, in the plan's order."""
+
+    restore_point: int  # snapshot of the folder just before the restore
+    finished: int | None  # snapshot just after it, or None if it couldn't be made
+    results: list[FileResult]
+
+
+@dataclass(frozen=True)
+class _Want:
+    """A step without its state. `after` is what the task left at this path."""
+
+    action: Action
+    entry: Entry
+    after: Entry | None
+
+    @property
+    def key(self) -> str:
+        return path_key(self.entry.path)
+
+
+class _LeftAlone(Exception):
+    """This file must not be changed. The message is the plain reason."""
+
+    def __init__(self, reason: str, status: Status = "failed") -> None:
+        super().__init__(reason)
+        self.status: Status = status
+
+
+class _Swapped(_LeftAlone):
+    """A folder is where the file should be, or a file where its folder should be."""
+
+
+# Everything that can go wrong with one file without stopping the others.
+FILE_TROUBLE = (_LeftAlone, VaultError, CannotRead, FileChanged, OSError)
+
+
+def plan(
+    vault: Vault,
+    before_id: int,
+    after_id: int,
+    paths: Collection[str] | None = None,
+) -> Plan:
+    """Return the steps that take the folder from `after_id` back to `before_id`.
+
+    Reads files but changes nothing. `paths` limits the plan to those files. To undo a
+    move, give both its old and its new path. Unknown paths never get a step; `compare`
+    lists them.
+
+    Raises VaultError if a snapshot doesn't exist, the snapshots are of different
+    folders, a chosen path has no known change, or the folder has become a link to
+    another place. Raises OSError if the folder is gone.
+    """
+    top = _open_root(vault, before_id)
+    wants = _wanted(vault, before_id, after_id)
+    if paths is not None:
+        known = {want.key for want in wants}
+        for path in paths:
+            if path_key(path) not in known:
+                raise VaultError(f"There is no known change to undo for {path!r}.")
+        chosen = {path_key(path) for path in paths}
+        wants = [want for want in wants if want.key in chosen]
+
+    steps: list[Step] = []
+    swapped: set[str] = set()
+    above_swapped: set[str] = set()
+    for want in wants:
+        path = want.entry.path
+        try:
+            state, reason = _judge(want, _look(top, path))
+        except FILE_TROUBLE as error:
+            state, reason = "refused", _reason(error)
+            if isinstance(error, _Swapped) and want.action == "write":
+                swapped.add(want.key)
+                above_swapped |= _on_the_way_to([want.key])
+        # Writes come first in `wants`, so `swapped` is complete at the first removal.
+        if want.action == "remove" and state != "done":
+            if _in_the_way(want.key, swapped, above_swapped):
+                state, reason = "refused", SWAP_REASON
+        steps.append(Step(path, want.action, want.entry, state, reason))
+    return Plan(Path(top), before_id, after_id, steps)
+
+
+def apply(vault: Vault, plan: Plan, overwrite: Collection[str] = ()) -> Report:
+    """Carry out a plan and return what happened to each file.
+
+    A conflict is left alone unless its path is in `overwrite`. The states in the plan
+    are for showing: each file is judged again here, so newer work is safe even if the
+    plan is old, and the same plan can be run again after a crash.
+
+    Raises VaultError or OSError, or sqlite3.Error from the vault's list, if the plan
+    doesn't fit its snapshots, the restore point can't be made, or a saved copy that is
+    needed is missing or damaged. No file has been touched in any of these cases.
+    After that, trouble with a file goes into its result instead.
+    """
+    top = _open_root(vault, plan.before_id)
+    known = {
+        (want.action, want.entry): want
+        for want in _wanted(vault, plan.before_id, plan.after_id)
+    }
+    wants: list[_Want] = []
+    for step in plan.steps:
+        want = known.get((step.action, step.entry))
+        if want is None or step.path != step.entry.path:
+            raise VaultError("This plan does not fit the snapshots it was made from.")
+        wants.append(want)
+
+    # What the task's snapshot left out can't be part of the plan. Leaving it out here
+    # too keeps large ignored folders from being copied by every restore.
+    left_out = list(vault.skipped(plan.after_id))
+    paths = [want.entry.path for want in wants]
+    point = vault.snapshot(Path(top), "Before a restore", left_out, reread=paths)
+
+    results: dict[_Want, FileResult] = {}
+    saved = _judge_all(vault, point, wants, {path_key(path) for path in overwrite}, results)
+    to_do = [want for want in wants if want not in results]
+    needed = {want.entry.sha256 for want in to_do if want.action == "write"}
+    needed |= {entry.sha256 for want in to_do if (entry := saved.get(want.key))}
+    for sha256 in needed:
+        assert sha256 is not None
+        vault.check(sha256)
+
+    # From here on files change. All writes come before any removal, so a file that was
+    # moved is back in its old place before it disappears from the new one.
+    disk_full = False
+
+    def carry_out(want: _Want) -> None:
+        nonlocal disk_full
+        path = want.entry.path
+        status: Status
+        if disk_full:
+            results[want] = FileResult(path, "skipped", FULL_REASON)
+            return
+        try:
+            if want.action == "write":
+                status, reason = "restored", _put_back(vault, top, want, saved.get(want.key))
+            else:
+                _take_away(top, path, saved.get(want.key))
+                status, reason = "removed", ""
+        except FILE_TROUBLE as error:
+            status = error.status if isinstance(error, _LeftAlone) else "failed"
+            reason = _reason(error)
+            disk_full = isinstance(error, OSError) and _is_disk_full(error)
+        results[want] = FileResult(path, status, reason)
+
+    for want in to_do:
+        if want.action == "write":
+            carry_out(want)
+
+    unfinished = [
+        want
+        for want in wants
+        if want.action == "write" and results[want].status not in ("restored", "already")
+    ]
+    blocking = {want.key for want in unfinished}
+    above_blocking = _on_the_way_to(blocking)
+    not_back = {want.entry.sha256 for want in unfinished}
+    for want in to_do:
+        if want.action != "remove":
+            continue
+        entry = saved.get(want.key)
+        if not disk_full and _in_the_way(want.key, blocking, above_blocking):
+            results[want] = FileResult(want.entry.path, "failed", SWAP_REASON)
+        elif not disk_full and entry is not None and entry.sha256 in not_back:
+            # Probably a moved file. The vault has it, but the user would see it vanish.
+            reason = "The same content could not be put back in its old place, so this copy stays"
+            results[want] = FileResult(want.entry.path, "skipped", reason)
+        else:
+            carry_out(want)
+
+    finished: int | None = None
+    # The files are already changed, so the results must be returned whatever happens.
+    with suppress(VaultError, OSError, sqlite3.Error):
+        finished = vault.snapshot(Path(top), "After a restore", left_out, reread=paths)
+    return Report(point, finished, [results[want] for want in wants])
+
+
+def bring_back(vault: Vault, before_id: int) -> Report:
+    """Create a protected folder that is gone, with every file `before_id` has of it.
+
+    Returns the report from `apply`. Files that the snapshot skipped can't come back;
+    `vault.skipped(before_id)` lists them.
+
+    Raises VaultError if the folder exists, its parent is missing, a folder on the way
+    is now a link to another place, or a saved copy is missing or damaged. Raises
+    OSError if the folder can't be created, and OSError or sqlite3.Error if the vault
+    fails. The folder is still gone in all of these cases, unless something else has put
+    files in it meanwhile.
+
+    If this is stopped halfway, for example by a crash or a full disk, the folder exists
+    and holds some of the files, so this can't be run again. Finish the job by asking
+    only for files that are missing, which leaves alone what was put there since:
+
+        now = vault.snapshot(vault.root(before_id))
+        changes = compare(vault, before_id, now).changes
+        missing = [c.old_path or c.path for c in changes if c.kind in ("deleted", "moved")]
+        apply(vault, plan(vault, before_id, now, missing))
+
+    The same steps bring back the rest when a damaged copy stops this: create the folder
+    and leave the damaged files out of `missing`.
+    """
+    top = long_path(vault.root(before_id))
+    try:
+        os.lstat(top)
+    except FileNotFoundError:
+        pass
+    else:
+        raise VaultError("The folder still exists, so it can't be brought back as a whole.")
+    parent = os.path.dirname(top)
+    try:
+        # The saved path had every link resolved, so any difference is a new link.
+        if path_key(real_path(parent)) != path_key(parent):
+            raise VaultError("A folder on the way is now a link to another place.")
+    except FileNotFoundError as error:
+        raise VaultError("The folder that held it is missing too.") from error
+    for sha256 in {entry.sha256 for entry in vault.entries(before_id).values()}:
+        assert sha256 is not None
+        vault.check(sha256)
+
+    os.mkdir(top)
+    try:
+        empty = vault.snapshot(Path(top), "Before a folder is brought back")
+        return apply(vault, plan(vault, before_id, empty))
+    except Exception:
+        # `apply` raises only before the first write. This removes the folder only if it
+        # is empty, so that the caller can try again.
+        with suppress(OSError):
+            os.rmdir(top)
+        raise
+
+
+def _open_root(vault: Vault, snapshot_id: int) -> str:
+    top = long_path(vault.root(snapshot_id))
+    if path_key(real_path(top)) != path_key(top):
+        raise VaultError("The protected folder is now a link to another place.")
+    return top
+
+
+def _wanted(vault: Vault, before_id: int, after_id: int) -> list[_Want]:
+    """Every write and then every removal, each sorted by path.
+
+    Moves become a write and a removal, exactly as if they hadn't been matched. A name
+    that changed only in letter case is one file on Windows, so it gets a write alone:
+    removing the new name would delete the file that was just put back.
+    """
+    writes: list[_Want] = []
+    removals: list[_Want] = []
+    for change in compare(vault, before_id, after_id).changes:
+        before, after = change.before, change.after
+        same_file = before and after and path_key(before.path) == path_key(after.path)
+        if before:
+            writes.append(_Want("write", before, after if same_file else None))
+        if after and not same_file:
+            removals.append(_Want("remove", after, after))
+    return [
+        *sorted(writes, key=lambda want: want.entry.path),
+        *sorted(removals, key=lambda want: want.entry.path),
+    ]
+
+
+def _judge(want: _Want, now: Entry | None) -> tuple[State, str]:
+    """Compare what is at a path now with both snapshots. Dates don't count."""
+    entry, after = want.entry, want.after
+    if want.action == "remove":
+        if now is None:
+            return "done", "It is already gone"
+        if now.sha256 == entry.sha256:
+            return "ready", ""
+        return "conflict", "It was changed after the task"
+
+    if now is not None and now.sha256 == entry.sha256:
+        renamed = after is not None and _name(after.path) != _name(entry.path)
+        if renamed and _name(now.path) != _name(entry.path):
+            return "ready", ""  # only the letter case of its name is left to put back
+        if after is not None and not renamed and after.path != entry.path:
+            return "done", (
+                "The file is as it was. Only the letter case of a folder's name differs, "
+                "and that is left alone"
+            )
+        return "done", "It is already as it was"
+    if now is None:
+        if after is None:
+            return "ready", ""
+        return "conflict", "It was deleted after the task"
+    if after is None:
+        return "conflict", "Another file was put in its place after the task"
+    if now.sha256 == after.sha256:
+        return "ready", ""
+    return "conflict", "It was changed after the task"
+
+
+def _judge_all(
+    vault: Vault,
+    point: int,
+    wants: list[_Want],
+    overwrite: set[str],
+    results: dict[_Want, FileResult],
+) -> dict[str, Entry]:
+    """Judge every step by the restore point, and return its files by key.
+
+    Steps that need no change, or may not be carried out, get their result here.
+    """
+    saved, same_name = by_key(vault.entries(point).values())
+    reasons = vault.skipped(point) | dict.fromkeys(same_name, SAME_NAME_REASON)
+    not_saved = {path_key(path): reason for path, reason in reasons.items()}
+    for want in wants:
+        path = want.entry.path
+        if why := why_left_out(want.key, not_saved):
+            results[want] = FileResult(path, "failed", f"It could not be saved first. {why}")
+            continue
+        state, reason = _judge(want, saved.get(want.key))
+        if state == "done":
+            results[want] = FileResult(path, "already", reason)
+        elif state == "conflict" and want.key not in overwrite:
+            results[want] = FileResult(path, "skipped", reason)
+    return saved
+
+
+def _on_the_way_to(keys: Iterable[str]) -> set[str]:
+    return {above for key in keys for above in folders_above(key)}
+
+
+def _in_the_way(key: str, others: set[str], above_others: set[str]) -> bool:
+    """Whether `key` is above or below one of `others`, as when a file has become a
+    folder. `above_others` is their `_on_the_way_to`."""
+    return key in above_others or any(above in others for above in folders_above(key))
+
+
+def _put_back(vault: Vault, top: str, want: _Want, saved: Entry | None) -> str:
+    """Write one file and return a remark for the user, usually "".
+
+    Until the last moment only a temporary file is written, so any failure before that
+    leaves the user's file as it was.
+    """
+    entry = want.entry
+    assert entry.sha256 is not None
+    goal = _walk(top, entry.path)
+    _make_folders(top, entry.path)
+    temp = os.path.join(os.path.dirname(goal), f".revocamen-{uuid4().hex}.tmp")
+    try:
+        # The file it will replace may be open to fewer people than its folder is.
+        vault.copy_to(entry.sha256, Path(temp), rules_from=Path(goal))
+        # An odd date must not keep the content from coming back. It is checked below.
+        with suppress(OSError, OverflowError):
+            os.utime(temp, ns=(time.time_ns(), entry.mtime_ns))
+        if read_once(temp)[0] != entry.sha256:
+            raise _LeftAlone("The new copy did not read back correctly, so it was not used")
+        _place(top, entry.path, temp, saved)
+    finally:
+        with suppress(OSError):
+            os.unlink(temp)
+
+    now = _look(top, entry.path)
+    if now is not None and _name(now.path) != _name(entry.path):
+        os.rename(goal, goal)  # on Windows this sets the letter case that is given
+        now = _look(top, entry.path)
+    if now is None or now.sha256 != entry.sha256:
+        raise _LeftAlone("It was written, but did not read back correctly")
+    if _name(now.path) != _name(entry.path):
+        return "The content is back, but not the letter case of its name"
+    if now.mtime_ns != entry.mtime_ns:
+        return "The content is back, but its old date could not be set"
+    return ""
+
+
+def _place(top: str, path: str, temp: str, saved: Entry | None) -> None:
+    """Move a finished temporary file to its place, if that still holds `saved`."""
+    goal = _walk(top, path)
+    for attempt in range(TRIES):
+        _check_unchanged(top, path, saved)
+        try:
+            if saved is None:
+                # On Windows this refuses to replace a file that appeared just now.
+                os.rename(temp, goal)
+            else:
+                os.replace(temp, goal)
+            return
+        except FileExistsError as error:
+            raise _LeftAlone(CHANGED_REASON, "skipped") from error
+        except PermissionError:
+            # Often a virus scanner that is done a moment later.
+            if attempt == TRIES - 1:
+                raise
+        time.sleep(RETRY_DELAY)
+
+
+def _take_away(top: str, path: str, saved: Entry | None) -> None:
+    """Remove one file, if it still holds `saved`, which the vault has a copy of."""
+    if saved is None:
+        raise _LeftAlone("It was not saved first")
+    goal = _walk(top, path)
+    for attempt in range(TRIES):
+        _check_unchanged(top, path, saved)
+        try:
+            os.unlink(goal)
+            break
+        except PermissionError:
+            if attempt == TRIES - 1:
+                raise
+        time.sleep(RETRY_DELAY)
+    if os.path.lexists(goal):
+        raise _LeftAlone("It could not be removed")
+
+
+def _check_unchanged(top: str, path: str, saved: Entry | None) -> None:
+    now = _look(top, path)
+    if (now and now.sha256) != (saved and saved.sha256):
+        raise _LeftAlone(CHANGED_REASON, "skipped")
+    # Windows refuses to replace such a file. Other systems don't, so ask first.
+    if now is not None and not os.lstat(_walk(top, path)).st_mode & stat.S_IWRITE:
+        raise _LeftAlone("It is read-only")
+
+
+def _look(top: str, path: str) -> Entry | None:
+    """Read the file at `path` as it is now, or return None if there is none.
+
+    The path in the answer has the letter case that is on the disk. Raises one of
+    FILE_TROUBLE for anything that isn't a readable, normal file inside the folder.
+    """
+    goal = _walk(top, path)
+    try:
+        info = os.lstat(goal)
+    except FileNotFoundError:
+        return None
+    if is_link(info):
+        raise _LeftAlone(LINK_REASON)
+    if stat.S_ISDIR(info.st_mode):
+        raise _Swapped("A folder has taken its place")
+    if not stat.S_ISREG(info.st_mode):
+        raise _LeftAlone("It is not a normal file")
+    if is_cloud_only(info):
+        raise _LeftAlone(CLOUD_REASON)
+    real = os.path.realpath(goal, strict=True)
+    if path_key(real) != path_key(goal):
+        # "LONGNA~1.TXT" also opens "Long name.txt", which is somebody else's file.
+        raise _LeftAlone("Its name leads to another file")
+    sha256, info = read_once(goal)
+    folder = path.rpartition("/")[0]
+    name = os.path.basename(real)
+    return Entry(
+        f"{folder}/{name}" if folder else name, info.st_size, info.st_mtime_ns, sha256
+    )
+
+
+def _walk(top: str, path: str) -> str:
+    """Return the full path after checking every folder on the way that exists.
+
+    Raises _LeftAlone if one is a link or the path leads out of the folder.
+    """
+    parts = path.split("/")
+    # A colon would reach another drive or a hidden stream, a backslash another folder.
+    forbidden = "\\:" if os.name == "nt" else ""
+    if any(part in ("", ".", "..") or set(part) & set(forbidden) for part in parts):
+        raise _LeftAlone("Its path is not one inside the protected folder")
+    folder = top
+    for part in parts[:-1]:
+        below = os.path.join(folder, part)
+        try:
+            info = os.lstat(below)
+        except FileNotFoundError:
+            break
+        if is_link(info):
+            raise _LeftAlone("A folder on the way to it is a link to another place")
+        if not stat.S_ISDIR(info.st_mode):
+            raise _Swapped("A file has taken the place of its folder")
+        folder = below
+    if path_key(os.path.realpath(folder, strict=True)) != path_key(folder):
+        raise _LeftAlone("Its folder leads to another place")
+    return os.path.join(top, *parts)
+
+
+def _make_folders(top: str, path: str) -> None:
+    """Create the missing folders on the way to `path`, then check the way again."""
+    folder = top
+    for part in path.split("/")[:-1]:
+        folder = os.path.join(folder, part)
+        if not os.path.lexists(folder):
+            with suppress(FileExistsError):
+                os.mkdir(folder)
+    _walk(top, path)
+
+
+def _name(path: str) -> str:
+    return path.rpartition("/")[2]
+
+
+def _is_disk_full(error: OSError) -> bool:
+    return error.errno in FULL_ERRNO or getattr(error, "winerror", None) in FULL_WINERROR
+
+
+def _reason(error: Exception) -> str:
+    """A plain reason. System messages are left out, because they hold full paths."""
+    if isinstance(error, FileChanged):
+        return CHANGING_REASON
+    if not isinstance(error, OSError):
+        return str(error)
+    if _is_disk_full(error):
+        return "The disk is full"
+    if isinstance(error, PermissionError):
+        return "Another program has it open, or you don't have permission to change it"
+    if isinstance(error, FileNotFoundError):
+        return "It or its folder disappeared while it was being checked"
+    return f"It could not be read or changed (error {error.errno})"

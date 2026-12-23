@@ -1,4 +1,5 @@
 import os
+import re
 import subprocess
 import sys
 import time
@@ -8,11 +9,14 @@ from pathlib import Path
 
 import pytest
 
+from revocamen import vault as vault_module
 from revocamen.scan import long_path
 
 windows = pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
 
 HOUR_NS = 3600 * 1_000_000_000
+
+EVERY_USER = "S-1-5-32-545"  # the "Users" group, shortened to BU by Windows
 
 # Opens a file with no sharing, says so, and holds it until its input closes.
 LOCKER = """
@@ -37,6 +41,38 @@ def write(path: Path, data: bytes) -> Path:
     old = time.time_ns() - HOUR_NS
     os.utime(full, ns=(old, old))
     return path
+
+
+def icacls(*arguments: str) -> None:
+    subprocess.run(["icacls", *arguments], check=True, capture_output=True)
+
+
+def access_rules(place: Path, tmp_path: Path) -> list[list[str]]:
+    """The access rules of `place` and of each item in it, read with icacls so that a
+    check doesn't depend on the code it checks."""
+    saved = tmp_path / "access.txt"
+    icacls(str(place), "/save", str(saved), "/T")
+    lines = saved.read_bytes().decode("utf-16-le").splitlines()
+    return [re.findall(r"\(([^)]*)\)", line) for line in lines if line.startswith("D:")]
+
+
+def who_has_access(place: Path, tmp_path: Path) -> list[set[str]]:
+    """The accounts named in the access rules of `place` and of each item in it."""
+    return [
+        {rule.rpartition(";")[2] for rule in rules} for rules in access_rules(place, tmp_path)
+    ]
+
+
+def user_name() -> str:
+    """The current user as written in access rules."""
+    user = vault_module._current_user_sid()
+    return "LA" if user.endswith("-500") else user
+
+
+def keep_to_owner(path: Path) -> None:
+    """Let only the current user open a file, whatever its folder allows."""
+    user = vault_module._current_user_sid()
+    icacls(str(path), "/inheritance:r", "/grant:r", f"*{user}:F")
 
 
 @contextmanager

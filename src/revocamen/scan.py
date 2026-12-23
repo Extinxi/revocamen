@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 CHUNK = 1024 * 1024
@@ -39,6 +39,9 @@ class Entry:
     size: int
     mtime_ns: int
     sha256: str | None
+    # The disk's own number for the file. It only helps to notice that another file has
+    # taken this name. A restored file gets a new one, so it doesn't count in "==".
+    file_id: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -70,8 +73,8 @@ def scan(
 ) -> ScanResult:
     """Return the files under `root` with their hashes, and what was skipped.
 
-    A file whose size and date match its entry in `previous` keeps that entry and isn't
-    read. `excluded` holds paths relative to `root`.
+    A file whose size, date and file ID match its entry in `previous` keeps that entry
+    and isn't read. `excluded` holds paths relative to `root`.
 
     Raises OSError if `root` is missing or can't be listed. Any other file or folder
     that can't be read is skipped with a reason, and the scan goes on.
@@ -105,7 +108,7 @@ def scan_with(
             with os.scandir(folder) as listing:
                 children = list(listing)
             # It may have been swapped for a link since it was found.
-            if _is_link(os.lstat(folder)):
+            if is_link(os.lstat(folder)):
                 raise CannotRead(LINK_REASON)
         except (OSError, CannotRead) as error:
             if not prefix:
@@ -129,22 +132,24 @@ def scan_with(
                 skipped[path] = _plain_reason(error)
                 continue
 
-            if _is_link(info) or _is_link(listed):
+            if is_link(info) or is_link(listed):
                 skipped[path] = LINK_REASON
             elif stat.S_ISDIR(info.st_mode):
                 folders.append((path + "/", child.path))
             elif not stat.S_ISREG(info.st_mode):
                 skipped[path] = "It is not a normal file"
-            elif _is_cloud_only(info) or _is_cloud_only(listed):
+            elif is_cloud_only(info) or is_cloud_only(listed):
                 skipped[path] = CLOUD_REASON
             elif max_file_bytes is not None and info.st_size > max_file_bytes:
                 skipped[path] = "It is over the size limit"
             else:
                 known = previous.get(path)
+                # Files from one archive often share size and date. If two of them swap
+                # names, only the ID shows it.
                 if (
                     known is not None
                     and known.sha256 is not None
-                    and (known.size, known.mtime_ns) == (info.st_size, info.st_mtime_ns)
+                    and (known.file_id, known.size, known.mtime_ns) == _identity(info)
                 ):
                     entries[path] = known
                 else:
@@ -157,7 +162,9 @@ def scan_with(
                 skipped[path] = result
             else:
                 sha256, info = result
-                entries[path] = Entry(path, info.st_size, info.st_mtime_ns, sha256)
+                entries[path] = Entry(
+                    path, info.st_size, info.st_mtime_ns, sha256, info.st_ino
+                )
     return ScanResult(entries, skipped)
 
 
@@ -179,9 +186,9 @@ def read_once(
             before = os.fstat(source.fileno())
             named = os.lstat(path)
         # If a link took the file's place, the open file isn't the one with this name.
-        if _is_link(named) or _identity(named) != _identity(before):
+        if is_link(named) or _identity(named) != _identity(before):
             raise FileChanged
-        if _is_cloud_only(before):
+        if is_cloud_only(before):
             raise CannotRead(CLOUD_REASON)
         while True:
             with _source_errors():
@@ -214,9 +221,35 @@ def long_path(path: Path | str) -> str:
     return "\\\\?\\" + full
 
 
+def plain_path(path: str) -> str:
+    """Return a path from `long_path` or `real_path` in the form people know.
+
+    Good for showing and for tools that don't take the long form. Those may read a name
+    that ends in a dot or space as another one. Never fails.
+    """
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\") and path[5:6] == ":":
+        return path[4:]
+    return path
+
+
 def real_path(path: Path | str) -> str:
     """Return the long path with every link resolved. Raises OSError if it is missing."""
     return os.path.realpath(long_path(path), strict=True)
+
+
+def is_link(info: os.stat_result) -> bool:
+    """Return whether `info`, from `os.lstat`, is of something that stands for another
+    place: a symlink, junction, mount point or WSL link. Never fails."""
+    tag = getattr(info, "st_reparse_tag", 0)
+    return stat.S_ISLNK(info.st_mode) or bool(tag & LEADS_ELSEWHERE)
+
+
+def is_cloud_only(info: os.stat_result) -> bool:
+    """Return whether reading the file that `info` is of would download it. Never
+    fails."""
+    return bool(getattr(info, "st_file_attributes", 0) & CLOUD_ONLY)
 
 
 def _read_with_retries(read: Reader, path: str) -> tuple[str, os.stat_result] | str:
@@ -231,15 +264,6 @@ def _read_with_retries(read: Reader, path: str) -> tuple[str, os.stat_result] | 
         except CannotRead as error:
             return str(error)
     return CHANGING_REASON
-
-
-def _is_link(info: os.stat_result) -> bool:
-    tag = getattr(info, "st_reparse_tag", 0)
-    return stat.S_ISLNK(info.st_mode) or bool(tag & LEADS_ELSEWHERE)
-
-
-def _is_cloud_only(info: os.stat_result) -> bool:
-    return bool(getattr(info, "st_file_attributes", 0) & CLOUD_ONLY)
 
 
 def _identity(info: os.stat_result) -> tuple[int, int, int]:

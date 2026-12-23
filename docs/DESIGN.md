@@ -63,7 +63,7 @@ File contents and paths are untrusted text and may contain instructions aimed at
 2. A file changed after the task ended is a conflict. The user chooses; the default is to leave it alone.
 3. Save the current state of every affected path as its own restore point.
 4. Write to a temporary file in the same folder, verify its hash, then replace.
-5. Files the AI created move to the vault instead of being deleted.
+5. Remove a file the AI created only when the vault holds a checked copy of it. All writes come before any removal.
 6. Refuse any path that resolves outside the protected folder, including through a junction or symlink.
 7. Report each file as restored, skipped or failed. Never report success for a file that wasn't verified.
 
