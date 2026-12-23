@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- Claude Code waits less for Revocamen when your protected folders hold many files. Nothing is checked less: every file's date, size and access rules are still read each time.
+- Tasks that ended while Revocamen was closed or being updated are now checked at the next start, newest first: up to 20 from the last week. You get one notification for all of them. This follows the choice "Check new tasks by itself".
+- Code that nothing used is gone, and so are the old work instructions.
+
 ## 1.1.0
 
 - "Paste a request" is gone. Revocamen works with Claude Code only, and records every request by itself.

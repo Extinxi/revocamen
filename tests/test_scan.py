@@ -1,17 +1,30 @@
 import ctypes
 import hashlib
 import os
+from collections.abc import Collection, Mapping
 from pathlib import Path
 
 import pytest
 from conftest import locked, windows, write
 
 from revocamen import scan as scan_module
-from revocamen.scan import FileChanged, long_path, read_once, scan
+from revocamen.scan import Entry, FileChanged, ScanResult, long_path, read_once, scan_with
 
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def scan(
+    root: Path,
+    previous: Mapping[str, Entry] | None = None,
+    excluded: Collection[str] = (),
+    max_file_bytes: int | None = None,
+) -> ScanResult:
+    """List a folder without a vault, so without copies and access rules."""
+    return scan_with(
+        lambda path: (*scan_module.read_once(path), None), root, previous, excluded, max_file_bytes
+    )
 
 
 @pytest.fixture

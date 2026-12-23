@@ -75,26 +75,6 @@ class FileChanged(Exception):
 Reader = Callable[[str], tuple[str, os.stat_result, str | None]]
 
 
-def scan(
-    root: Path,
-    previous: Mapping[str, Entry] | None = None,
-    excluded: Collection[str] = (),
-    max_file_bytes: int | None = None,
-) -> ScanResult:
-    """Return the files under `root` with their hashes, and what was skipped.
-
-    A file whose size, date and file ID match its entry in `previous` keeps that entry
-    and isn't read. `excluded` holds paths relative to `root`. Access rules are not
-    read; only the vault does that.
-
-    Raises OSError if `root` is missing or can't be listed. Any other file or folder
-    that can't be read is skipped with a reason, and the scan goes on.
-    """
-    return scan_with(
-        lambda path: (*read_once(path), None), root, previous, excluded, max_file_bytes
-    )
-
-
 def scan_with(
     read: Reader,
     root: Path | str,
@@ -102,9 +82,16 @@ def scan_with(
     excluded: Collection[str] = (),
     max_file_bytes: int | None = None,
 ) -> ScanResult:
-    """Do the same as `scan`, using `read` for new and changed files.
+    """Return the files under `root` with their hashes, and what was skipped.
 
-    The vault passes a `read` that also copies. It runs in several threads at once.
+    A file whose size, date and file ID match its entry in `previous` keeps that entry
+    and isn't read. `excluded` holds paths relative to `root`.
+
+    Raises OSError if `root` is missing or can't be listed. Any other file or folder
+    that can't be read is skipped with a reason, and the scan goes on.
+
+    `read` is used for new and changed files. The vault passes one that also copies. It
+    runs in several threads at once.
     CannotRead and FileChanged from it lead to a skipped file. Any other error stops
     the scan and is raised.
     """

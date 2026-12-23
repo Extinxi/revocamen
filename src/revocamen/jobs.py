@@ -9,8 +9,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-LANES = ("files", "check")  # a check may run beside work on files, but not two of a kind
-
 
 class Busy(Exception):
     """Something else of the same kind is running. The message is safe to show."""

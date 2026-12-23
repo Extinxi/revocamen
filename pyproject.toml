@@ -1,6 +1,6 @@
 [project]
 name = "revocamen"
-version = "1.1.0"
+version = "1.2.0"
 description = "Checks whether an AI agent did what you asked, and puts files back when it did not."
 readme = "README.md"
 license = "LicenseRef-Revocamen-Personal-Use-1.0"

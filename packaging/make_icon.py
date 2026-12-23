@@ -17,7 +17,6 @@ from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "docs" / "assets"
 SIZES = (16, 24, 32, 48, 64, 256)
-BOX = 512  # the logo's own size
 FINE = 12  # lines per row of pixels
 WHITE, DARK = 255, 19
 

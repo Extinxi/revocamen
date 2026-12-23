@@ -4,7 +4,7 @@ A Windows app that checks whether an AI agent did what the user asked and restor
 
 ## How work happens
 
-A lead plans and reviews, and a builder writes most of the code from task files in `tasks/`. The builder can't run code, so nothing it writes counts as working until the lead has run it on Windows.
+The app is complete. Changes are fixes or small improvements, and nothing counts as working until it has run on Windows.
 
 Code in `vault`, `scan` and `restore` gets a line-by-line review, because a mistake there destroys someone's files.
 

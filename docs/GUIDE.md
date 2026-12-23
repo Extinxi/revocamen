@@ -17,7 +17,7 @@ Revocamen saves your folders before and after Claude Code works in them. You see
 
 ## In the background
 
-- **Check new tasks by itself.** When a task ends, the local model looks at its changes, one task at a time. Tasks from before Revocamen was started aren't checked by themselves.
+- **Check new tasks by itself.** When a task ends, the local model looks at its changes, one task at a time. Tasks that ended while Revocamen was closed are checked the next time it starts, newest first: up to 20 from the last week. You get one notification for all of them.
 - **Show notifications.** You get one if something wasn't asked for, or if a file was deleted or emptied and the check is unsure about it. Other doubts are only shown on the page of the task. It never names a file or a request, because others may see your screen.
 - **Keep running when I close the window.** The raven by the clock stays. Click it to open the window, or right-click and choose **Quit** to end Revocamen.
 - **Start with Windows.** Off until you turn it on. Revocamen then starts without a window when you sign in.

@@ -22,7 +22,7 @@ Checks whether an AI did what you asked, and puts your files back when it didn't
 
 ---
 
-> **Version 1.1.** Tried with the real Claude Code on one Windows 11 PC, with test files. Keep a separate backup of anything you can't lose. [What it can't do](#what-it-cant-do) is below.
+> **Version 1.2.** Tried with the real Claude Code on one Windows 11 PC, with test files. Keep a separate backup of anything you can't lose. [What it can't do](#what-it-cant-do) is below.
 
 ![A task in Revocamen: the request was to change the opening hours, and three other changes are marked as not asked for](docs/assets/task.png)
 
@@ -109,7 +109,7 @@ Not tested: Windows 10, OneDrive while it syncs, files that are only online, net
 | --- | --- |
 | [Guide](docs/GUIDE.md) | How to install and use the app, and what to do when something goes wrong |
 | [Design](docs/DESIGN.md) | How the parts fit together, and why they are built this way |
-| [Milestones](docs/MILESTONES.md) | What works, what's next and how each step is tested |
+| [Milestones](docs/MILESTONES.md) | The steps it was built in, how each was tested, and what nobody has tried |
 | [Build log](docs/BUILD_LOG.md) | How the project was made, decision by decision |
 | [Security](SECURITY.md) | What is saved, who can read it, and how to report a problem |
 | [Contributing](CONTRIBUTING.md) | How to run it, test it and change it |

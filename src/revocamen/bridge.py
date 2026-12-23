@@ -51,6 +51,7 @@ GUIDE = Path(__file__).with_name("guide.html")  # only there in the installed pr
 TURN_SECONDS = 30.0  # for a person who was told that another task is being checked
 NOTHING_JUDGED = (NO_MODEL, NO_ANSWER, LOST)
 MOST_WATCHED = 50  # the newest tasks, which are looked at every few seconds
+MOST_LOOKED_BACK = 500  # the newest tasks, among which missed ones are looked for
 # After this long, copies that a task still waits for were cut off and won't come.
 COPYING_NS = 10 * 60 * 1_000_000_000
 
@@ -662,6 +663,33 @@ class Bridge:
                 found.append((task.ended_ns, task.id, version))
         return [(task_id, version) for _, task_id, version in sorted(found)]
 
+    def _missed(self, since_ns: int, until_ns: int) -> list[tuple[int, str]]:
+        """The tasks from Claude Code that ended between two moments and aren't checked, with
+        their versions, newest first. Not those that look automatic, or whose copies are
+        still being made."""
+        found = []
+        for task in self._tasks.list(MOST_LOOKED_BACK):
+            if task.ended_ns is None or not since_ns < task.ended_ns <= until_ns:
+                continue
+            if task.tool != "claude-code" or _looks_automatic(task) or not _settled(task):
+                continue
+            version = _version(self._tasks.snapshots(task.id))
+            if self._memory.answers(task.id, version) is None:
+                found.append((task.ended_ns, task.id, version))
+        return [(task_id, version) for _, task_id, version in sorted(found, reverse=True)]
+
+    def _copies_are_done(self) -> bool:
+        """Whether no task has ended whose copies are still being made."""
+        return all(
+            task.ended_ns is None or _settled(task) for task in self._tasks.list(MOST_WATCHED)
+        )
+
+    def _recall(self, name: str, default: Any) -> Any:
+        return self._memory.choice(name, default)
+
+    def _remember(self, name: str, value: Any) -> None:
+        self._memory.choose(name, value)
+
     def _begin_check(self, task_id: int) -> tuple[int, str] | None:
         """Start a check that nobody asked for. Returns the job and the version it is about,
         or None if nothing changed. Raises Busy if another check is running."""
@@ -760,7 +788,7 @@ class Bridge:
             "id": task.id,
             "tool": task.tool,
             "requests": list(task.requests),
-            "automatic": bool(AUTOMATIC.match(task.requests[0])),
+            "automatic": _looks_automatic(task),
             "started_ms": task.started_ns // 1_000_000,
             "ended_ms": None if task.ended_ns is None else task.ended_ns // 1_000_000,
             "ending": task.ending,
@@ -843,6 +871,10 @@ def _shown(path: Path) -> str:
 def _version(pairs: dict[Path, tuple[int | None, int | None]]) -> str:
     """Names the snapshots that a task's changes are worked out from."""
     return ",".join(f"{before or '-'}/{after or '-'}" for before, after in pairs.values())
+
+
+def _looks_automatic(task: Task) -> bool:
+    return bool(AUTOMATIC.match(task.requests[0]))
 
 
 def _settled(task: Task) -> bool:

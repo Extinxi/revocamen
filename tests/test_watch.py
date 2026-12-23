@@ -5,6 +5,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -14,7 +15,7 @@ from revocamen import app as app_module
 from revocamen.app import Running
 from revocamen.jobs import Busy
 from revocamen.vault import Vault
-from revocamen.watch import MOST_TRIES, Watch
+from revocamen.watch import DONE_UNTIL, MOST_MISSED, MOST_TRIES, TRIED, UNTOLD, Watch
 from test_bridge import App
 
 
@@ -32,6 +33,9 @@ class Fake:
         self.flags: dict[int, int] = {}
         self.empty: set[int] = set()
         self.errors: dict[int, Exception] = {}
+        self.missed: list[tuple[int, str]] = []
+        self.copied = True
+        self.notes: dict[str, Any] = {DONE_UNTIL: 1}  # it has run before
 
     def _choice(self, name: str) -> bool:
         assert name == "check_by_itself"
@@ -65,10 +69,24 @@ class Fake:
     def _stop_job(self, job_id: int) -> None:
         self.jobs[job_id] = "stopped"
 
+    def _missed(self, since_ns: int, until_ns: int) -> list[tuple[int, str]]:
+        assert since_ns < until_ns
+        return list(self.missed)
+
+    def _copies_are_done(self) -> bool:
+        return self.copied
+
+    def _recall(self, name: str, default: Any) -> Any:
+        return self.notes.get(name, default)
+
+    def _remember(self, name: str, value: Any) -> None:
+        self.notes[name] = value
+
     def finish(self, state: str = "done") -> None:
         self.jobs[-1] = state
         if state == "done":
             self.ended = [key for key in self.ended if key[0] != self.begun[-1]]
+            self.missed = [key for key in self.missed if key[0] != self.begun[-1]]
 
 
 def watching(
@@ -218,6 +236,157 @@ def test_an_error_in_one_round_does_not_end_the_thread(monkeypatch: pytest.Monke
     assert not watch._thread.is_alive() and fake.jobs == ["stopped"]
 
 
+# --- Tasks that ended while the app was closed
+
+Summary = tuple[list[int], int, int]
+
+
+def catching_up(fake: Fake, again_after: float = 0.0) -> tuple[Watch, list[Any], list[Summary]]:
+    found: list[Any] = []
+    summaries: list[Summary] = []
+    watch = Watch(
+        fake,
+        lambda *what: found.append(what),
+        lambda _: False,
+        0.01,
+        again_after,
+        lambda *what: summaries.append(what),
+    )
+    return watch, found, summaries
+
+
+def rounds(watch: Watch, fake: Fake, number: int) -> None:
+    for _ in range(number):
+        watch._round()
+        if "running" in fake.jobs:
+            fake.finish()
+
+
+def test_missed_tasks_are_checked_and_told_about_once() -> None:
+    fake = Fake()
+    watch, found, summaries = catching_up(fake)
+    fake.missed = [(3, "1/2"), (2, "1/2"), (1, "1/2")]
+    fake.flags = {3: 2, 1: 1}
+    rounds(watch, fake, 3)
+    assert fake.begun == [3, 2, 1] and summaries == []
+    rounds(watch, fake, 3)
+    assert found == [] and summaries == [([3, 1], 3, 0)] and fake.notes[UNTOLD] == []
+
+
+def test_new_tasks_go_before_missed_ones() -> None:
+    fake = Fake()
+    watch, found, summaries = catching_up(fake)
+    fake.missed, fake.flags = [(2, "1/2"), (1, "1/2")], {9: 1, 1: 1}
+    watch._round()
+    fake.ended = [(9, "1/2")]
+    fake.finish()
+    rounds(watch, fake, 5)
+    assert fake.begun == [2, 9, 1] and found == [(9, 1, 0)] and summaries == [([1], 1, 0)]
+
+
+def test_at_most_twenty() -> None:
+    fake = Fake()
+    watch, _, _ = catching_up(fake)
+    fake.missed = [(n, "1/2") for n in range(30, 0, -1)]
+    rounds(watch, fake, 40)
+    assert fake.begun == list(range(30, 10, -1)) and len(fake.begun) == MOST_MISSED
+
+
+def test_nothing_from_before_the_first_start_ever() -> None:
+    fake = Fake()
+    fake.notes = {}
+    seen: list[tuple[int, int]] = []
+    fake._missed = lambda since, until: seen.append((since, until)) or []  # type: ignore[method-assign,func-returns-value]
+    watch, _, _ = catching_up(fake)
+    rounds(watch, fake, 2)
+    assert all(since == until for since, until in seen)
+    assert fake.notes[DONE_UNTIL] >= watch._since  # so the next start knows
+
+
+def test_not_older_than_a_week() -> None:
+    fake = Fake()
+    watch, _, _ = catching_up(fake)
+    watch._round()
+    week = 7 * 24 * 3600 * 10**9
+    assert watch._missed_since is not None
+    assert abs(time.time_ns() - week - watch._missed_since) < 60 * 10**9
+
+
+def test_a_task_is_begun_at_most_three_times_over_all_starts() -> None:
+    fake = Fake()
+    for _ in range(5):  # as if the check ended the whole program each time
+        fake.missed = [(1, "1/2")]
+        fake.jobs = []
+        catching_up(fake)[0]._round()
+    assert fake.begun == [1] * MOST_TRIES
+
+
+def test_a_check_that_the_person_stopped_stays_stopped() -> None:
+    fake = Fake()
+    fake.missed = [(1, "1/2")]
+    watch, _, _ = catching_up(fake)
+    watch._round()
+    fake.finish("stopped")
+    rounds(watch, fake, 2)
+    rounds(catching_up(fake)[0], fake, 2)
+    assert fake.begun == [1]
+
+
+def test_a_check_that_quitting_stopped_is_done_at_the_next_start() -> None:
+    fake = Fake()
+    fake.missed = [(1, "1/2")]
+    watch, _, _ = catching_up(fake)
+    watch._round()
+    watch.stop()
+    watch._round()
+    assert fake.jobs == ["stopped"] and fake.notes[TRIED] == {"1:1/2": 1}
+    rounds(catching_up(fake)[0], fake, 2)
+    assert fake.begun == [1, 1]
+
+
+def test_what_was_found_before_quitting_is_told_at_the_next_start() -> None:
+    fake = Fake()
+    fake.missed, fake.flags = [(2, "1/2"), (1, "1/2")], {2: 1}
+    watch, _, summaries = catching_up(fake)
+    rounds(watch, fake, 1)
+    watch._round()  # hears of the first, and begins the second
+    watch.stop()
+    assert summaries == []
+    fake.missed = []
+    watch, _, summaries = catching_up(fake)
+    watch._round()
+    assert summaries == [([2], 1, 0)]
+
+
+def test_without_a_model_missed_tasks_wait_for_the_next_start() -> None:
+    fake = Fake()
+    fake.missed, fake.ready = [(1, "1/2")], False
+    watch, _, _ = catching_up(fake)
+    rounds(watch, fake, 6)
+    assert fake.asked == MOST_TRIES and fake.notes[DONE_UNTIL] == 1  # not marked as dealt with
+    fake.ready = True
+    rounds(catching_up(fake)[0], fake, 2)
+    assert fake.begun == [1]
+
+
+def test_copies_that_are_still_being_made_are_waited_for() -> None:
+    fake = Fake()
+    fake.copied = False
+    watch, _, _ = catching_up(fake)
+    rounds(watch, fake, 2)
+    assert fake.notes[DONE_UNTIL] == 1
+    fake.copied, fake.missed = True, [(1, "1/2")]
+    rounds(watch, fake, 2)
+    assert fake.begun == [1] and fake.notes[DONE_UNTIL] > 1
+
+
+def test_turned_off_means_not_later_either() -> None:
+    fake = Fake()
+    fake.on, fake.missed = False, [(1, "1/2")]
+    rounds(catching_up(fake)[0], fake, 3)
+    assert fake.begun == [] and fake.notes[DONE_UNTIL] > 1
+
+
 # --- With the real bridge
 
 
@@ -291,6 +460,50 @@ def test_only_tasks_that_end_from_now_on(app: App) -> None:
     now, before = app.get("tasks")
     assert (now["id"], now["not_asked"]) == (going_on, 0) and before["not_asked"] is None
     assert found == []
+
+
+def test_which_tasks_count_as_missed(app: App) -> None:
+    start = time.time_ns()
+    first = app.usual_task()
+    app.run_task(lambda: (app.root / "b.txt").write_bytes(b"1"), "<task-notification> done")
+    other = app.tasks.start("pasted", "change a.txt")
+    (app.root / "b.txt").write_bytes(b"22")
+    app.tasks.end(other, "done")
+    last = app.run_task(lambda: (app.root / "b.txt").write_bytes(b"333"))
+    end = time.time_ns()
+    app.run_task(lambda: (app.root / "b.txt").write_bytes(b"4444"))  # after the start
+    missed = app.bridge._missed
+    assert [task for task, _ in missed(start, end)] == [last, first]
+    assert missed(end, end) == [] and missed(0, start) == []
+    app.do("check", first)
+    assert [task for task, _ in missed(start, end)] == [last]
+    assert app.bridge._copies_are_done()
+
+
+def test_one_notification_for_all_missed_tasks(app: App) -> None:
+    app.bridge._remember(DONE_UNTIL, time.time_ns())
+    first = app.usual_task()
+    second = app.run_task(lambda: (app.root / "extra.txt").write_bytes(b"again"))
+    running, screen = run(app)
+    running.begin()
+    until(lambda: screen.notes)
+    running._watch.stop()
+    running._watch._thread.join(10)
+    ((title, text, click),) = screen.notes
+    assert title == "Changes you didn't ask for"
+    assert text == "2 changes in 2 earlier tasks. Click to look at them."
+    screen.hide()
+    click()
+    assert screen.shown and screen.opened == []  # the list, because it is about two
+    assert all(app.get("task", task)["checked"] for task in (first, second))
+
+    running.caught_up([second], 1, 0)
+    assert screen.notes[-1][1] == "1 change in an earlier task. Click to look at it."
+    screen.notes[-1][2]()
+    assert screen.opened == [second]
+    app.get("choose", "notify", False)
+    running.caught_up([second], 1, 0)
+    assert len(screen.notes) == 2
 
 
 def test_a_task_whose_end_was_not_seen_is_left_alone(app: App) -> None:

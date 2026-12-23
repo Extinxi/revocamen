@@ -24,20 +24,19 @@ import stat
 import subprocess
 import threading
 import time
-from collections.abc import Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import replace
-from functools import cache
+from functools import cache, lru_cache
 from itertools import chain
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import Any, BinaryIO, Literal
 from urllib.parse import quote
 from uuid import uuid4
 
 from revocamen.scan import (
     CHUNK,
-    WORKERS,
     CannotRead,
     Entry,
     FileChanged,
@@ -75,6 +74,9 @@ WAIT = 60.0
 SLOTS = 64
 
 SYSTEM_SID = "S-1-5-18"
+
+RULE_THREADS = 4  # more didn't make reading access rules faster
+MOST_RULES = 4096  # different access rules whose text is kept while the program runs
 
 FOLDERS = {"objects", "incoming", "locks"}
 # The lists of `vault`, `tasks` and `memory`. SQLite makes the other files beside them
@@ -289,9 +291,11 @@ class Vault:
         }
         result = scan_with(self._store, top, trusted, excluded, max_file_bytes)
         entries, skipped = self._with_rules_of_today(top, result, trusted)
-        with ThreadPoolExecutor(WORKERS) as pool:
-            rules = pool.map(lambda path: _saved_rules(_full_path(top, path)), result.folders)
-            folders = dict(zip(result.folders, rules))
+        read = _shared_reader()
+        rules = _in_threads(
+            lambda path: _saved_rules(_full_path(top, path), read), result.folders
+        )
+        folders = dict(zip(result.folders, rules))
         if reuse_last:
             last_id = self._same_as_last(key, note, entries, folders, skipped, started_ns)
             if last_id is not None:
@@ -659,10 +663,11 @@ class Vault:
         the list, a restore could open a file that its owner has made private since.
         """
         entries, skipped = dict(result.entries), dict(result.skipped)
+        read = _shared_reader()
 
         def rules_of_today(path: str) -> Entry | str:
             full = _full_path(top, path)
-            rules = _file_rules(full)
+            rules = _file_rules(full, read)
             entry = entries[path]
             # The rules were read by name, so make sure it is still the same file.
             with suppress(OSError):
@@ -672,13 +677,12 @@ class Vault:
             return found if isinstance(found, str) else make_entry(path, *found)
 
         unread = [path for path, entry in entries.items() if trusted.get(path) is entry]
-        with ThreadPoolExecutor(WORKERS) as pool:
-            for path, found in zip(unread, pool.map(rules_of_today, unread)):
-                if isinstance(found, str):
-                    del entries[path]
-                    skipped[path] = found
-                else:
-                    entries[path] = found
+        for path, found in zip(unread, _in_threads(rules_of_today, unread), strict=True):
+            if isinstance(found, str):
+                del entries[path]
+                skipped[path] = found
+            else:
+                entries[path] = found
         return entries, skipped
 
     def _trusted(self, key: bytes) -> dict[str, Entry]:
@@ -1016,32 +1020,39 @@ def _full_path(top: str, path: str) -> str:
     return os.path.join(top, *path.split("/")) if path else top
 
 
-def _saved_rules(path: str) -> str | None:
+def _saved_rules(path: str, read: Callable[[str], str] | None = None) -> str | None:
     """A folder's own access rules as text for the vault: "" if it only has those of the
-    folder above, or None if they can't be read. On other systems, the mode."""
+    folder above, or None if they can't be read. On other systems, the mode. `read` can be
+    a `_shared_reader`."""
     if os.name != "nt":
         try:
             return f"{stat.S_IMODE(os.lstat(path).st_mode):o}"
         except OSError:
             return None
-    rules = _access_rules(path)
-    if not rules:
-        return None
+    rules = (read or _access_rules)(path)
+    return _own_part(rules) if rules else None
+
+
+@lru_cache(MOST_RULES)
+def _own_part(rules: str) -> str:
     protected, granted = _own_rules(rules)
     if not protected and not granted:
         return ""
     return _rules_text(protected, granted)
 
 
-def _file_rules(path: str) -> str | None:
+def _file_rules(path: str, read: Callable[[str], str] | None = None) -> str | None:
     """All access rules of a file as text for the vault, or None if they can't be read.
     Those marked ID came from a folder, and not always the one it is in now: a moved file
-    keeps them. On other systems, the file mode."""
+    keeps them. On other systems, the file mode. `read` can be a `_shared_reader`."""
     if os.name != "nt":
         return _saved_rules(path)
-    rules = _access_rules(path)
-    if not rules:
-        return None
+    rules = (read or _access_rules)(path)
+    return _every_part(rules) if rules else None
+
+
+@lru_cache(MOST_RULES)
+def _every_part(rules: str) -> str:
     protected, _ = _own_rules(rules)
     return _rules_text(protected, _each_rule(rules))
 
@@ -1233,6 +1244,70 @@ def _is_private(folder: str, user: str, inherited_as: str = "OICI") -> bool:
         and set(re.findall(r"\(([^)]*)\)", granted))
         == {f"A;{inherited_as};FA;;;{name}", f"A;{inherited_as};FA;;;SY"}
     )
+
+
+def _in_threads[Item, Found](work: Callable[[Item], Found], items: Sequence[Item]) -> list[Found]:
+    """What `work` returns for each item, in the same order. An error in one is raised.
+
+    Each thread gets many items at a time. For work this short, handing over one at a time
+    takes longer than the work."""
+    size = len(items) // (RULE_THREADS * 4) + 1
+    parts = [items[start : start + size] for start in range(0, len(items), size)]
+    with ThreadPoolExecutor(RULE_THREADS) as pool:
+        done = pool.map(lambda part: [work(item) for item in part], parts)
+        return [found for part in done for found in part]
+
+
+def _shared_reader() -> Callable[[str], str]:
+    """A function that returns the same as `_access_rules`, but faster for many files.
+
+    Every file's rules are still read each time, as bytes. Turning them into text is slow,
+    because Windows then also looks at the folder above to tell which rules came from there.
+    So one text is used for all files in one folder that have exactly the same bytes, and
+    never for those in another folder.
+
+    Use it for one snapshot only, because the rules of the folder above can change. Don't
+    use one reader for both files and folders: they inherit in different ways. It may be
+    called from several threads.
+    """
+    known: dict[tuple[str, bytes], str] = {}
+
+    def read(path: str) -> str:
+        raw = _raw_rules(path)
+        if raw is None:
+            return _access_rules(path)
+        key = os.path.dirname(path), raw
+        if key in known:
+            return known[key]
+        rules = _access_rules(path)
+        # Another file may have taken the name in between. Its text is then only used for
+        # this name, where the caller looks at which file it is.
+        if rules and _raw_rules(path) == raw:
+            known[key] = rules
+        return rules
+
+    return read
+
+
+def _raw_rules(path: str) -> bytes | None:
+    """The owner and access rules as Windows keeps them, or None if they can't be read this
+    way, are unusually long, or this isn't Windows."""
+    if os.name != "nt":
+        return None
+    buffer = ctypes.create_string_buffer(1024)
+    needed = ctypes.c_uint32()
+    if not _file_security()(path, 1 | 4, buffer, len(buffer), ctypes.byref(needed)):
+        return None
+    return buffer.raw[: needed.value]
+
+
+@cache
+def _file_security() -> Any:
+    function = ctypes.WinDLL("advapi32").GetFileSecurityW
+    function.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p,
+    ]  # fmt: skip
+    return function
 
 
 def _access_rules(folder: str) -> str:

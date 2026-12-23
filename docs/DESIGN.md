@@ -37,7 +37,7 @@ protected folders ──────scan──────▶ vault ────
 | `jobs` | Runs slow work in the background, one job of each kind at a time. |
 | `memory` | The checker's answers, earlier undos and a few choices. Losing it loses no file. |
 | `storage` | Shows how much room the copies take, and removes old ones when the person asks. |
-| `watch` | Checks new tasks by itself, one at a time, while the app runs. |
+| `watch` | Checks new tasks by itself, one at a time, and catches up on those that ended while the app was closed. |
 | `tray` | The icon by the clock and the notifications. |
 | `icons` | Picks the white or the black raven, and changes it when Windows' theme changes. |
 | `startup` | Starts the app with Windows, if the person turned that on. |
@@ -50,11 +50,12 @@ protected folders ──────scan──────▶ vault ────
 - **Real copies in the vault.** Contents are stored once per hash. Compression waits until disk use is a measured problem.
 - **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later. The vault refuses a folder that holds other files, because making it private would change who can open them.
 - **No admin rights in the first version.**
-- **Only tools that report by themselves.** Claude Code does, through its hooks. Version 1.0 also had a page where a person pasted a request for other tools, and it was removed in 1.1: too many steps for an app that works in the background. Another tool can come back when it can be connected once and then forgotten. Code for Goose is on the branch `milestone-8`.
+- **Only tools that report by themselves.** Claude Code does, through its hooks. Version 1.0 also had a page where a person pasted a request for other tools, and it was removed in 1.1: too many steps for an app that works in the background. Another tool can come back when it can be connected once and then forgotten.
 - **Old pasted requests still work.** They are listed, checked and undone as before. One that was still open is closed at the next start as "not seen", because nothing else can end it now.
 - **Old copies are never removed by themselves.** The person picks an age and sees what would go. The last 24 hours, the two newest copies of each folder, open tasks and restores from the last 30 days always stay.
 - **Clean-up waits until no restore or snapshot runs in any program**, and works in short steps so that a hook doesn't wait long.
-- **New tasks are checked by themselves, old ones never.** Only tasks that end while the app runs count, so opening the app doesn't start hours of work. A check by the person and work on files go first. If the model isn't ready, a task is tried three times and then left alone.
+- **New tasks are checked by themselves.** A check by the person and work on files go first. If the model isn't ready, a task is tried three times and then waits for the next start.
+- **Missed tasks are caught up on, within limits.** A task can end while the app is closed or being updated. At the next start those are checked after the new ones, newest first, at most 20 and none older than a week, so opening the app doesn't start hours of work. Tasks from before the app was first started never count, and neither do those that look automatic. How often a check was begun is remembered, so one that ends the program isn't begun at every start. There is one notification for all of them.
 - **A notification comes for changes that weren't asked for, and for unsure deletions.** A file that was deleted or emptied is what people most need to hear about, so doubt isn't silent there. The words then say "to look at", not that nobody asked. Other doubts stay silent.
 - **Closing the window hides it, and only Quit ends the app.** It says so the first time. The app never hides without an icon, and never ends while files are being saved or put back.
 - **Requests that changed nothing are left out, and their text goes.** The hook runs in every session, so most requests have nothing to do with a protected folder. Copies are still made, because only they show that nothing changed. The text stays for an hour, since another hook can make the tool work on after its end.
@@ -65,6 +66,7 @@ protected folders ──────scan──────▶ vault ────
 - **The model sets the labels, and the rules guard it.** On 20 cases it had never seen, no unasked change got past it as fine, and 4 of its 27 flags were false. See the [build log](BUILD_LOG.md).
 - **One restore or snapshot of a folder at a time**, across programs. A protected folder can't lie inside another.
 - **Access rules are saved with files and folders**, so that undo never opens a private file to others. Rules changed after the task stay.
+- **Access rules are read for every file each time, but turned into text once per folder.** That step was most of the wait in Claude Code. Windows looks at the folder above to tell which rules were inherited, so the same bytes can mean different things in two folders. One text is therefore only shared by files in the same folder with the same bytes, within one snapshot.
 - **A file that is older than the task but new in its place needs a yes before undo removes or replaces it.** It was probably moved in from a place that isn't saved.
 - **Files that the user makes while a task runs look like the task's own.** The app must say so before an undo.
 

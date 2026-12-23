@@ -108,7 +108,9 @@ class Running:
     def __init__(self, bridge: Bridge, screen: Screen, every: float = EVERY) -> None:
         self._bridge = bridge
         self._screen = screen
-        self._watch = Watch(bridge, self.found, self.is_showing, every)
+        self._watch = Watch(
+            bridge, self.found, self.is_showing, every, on_caught_up=self.caught_up
+        )
         self._quitting = False
 
     def begin(self) -> None:
@@ -162,6 +164,17 @@ class Running:
         title, text = found_words(not_asked, unsure)
         self._screen.notify(title, text, lambda: self.open(task_id))
 
+    def caught_up(self, task_ids: list[int], not_asked: int, unsure: int) -> None:
+        """The same, once for all tasks that ended while the app was closed."""
+        try:
+            if not self._bridge._choice("notify"):
+                return
+        except sqlite3.Error:
+            pass
+        title, text = found_words(not_asked, unsure, len(task_ids))
+        only = task_ids[0] if len(task_ids) == 1 else None
+        self._screen.notify(title, text, lambda: self.open(only))
+
     def is_showing(self, task_id: int) -> bool:
         """Whether the person has this task in front of them."""
         return self._bridge._on_page == task_id and self._screen.visible()
@@ -183,8 +196,9 @@ class Running:
             self._screen.notify(*STAYS, self.open)
 
 
-def found_words(not_asked: int, unsure: int) -> tuple[str, str]:
+def found_words(not_asked: int, unsure: int, earlier: int = 0) -> tuple[str, str]:
     """Title and text of a notification. Without any name, because others may see it.
+    `earlier` is the number of tasks it is about, if they are not from just now.
 
     `unsure` counts deleted or emptied files that the check is unsure about. The words must
     not claim that nobody asked for those."""
@@ -199,7 +213,10 @@ def found_words(not_asked: int, unsure: int) -> tuple[str, str]:
             "Click to look at them."
         )
     title = "A change you didn't ask for" if not_asked == 1 else "Changes you didn't ask for"
-    text = f"{not_asked} change{'s' if not_asked != 1 else ''} in the last task"
+    where = "the last task" if not earlier else "an earlier task"
+    if earlier > 1:
+        where = f"{earlier} earlier tasks"
+    text = f"{not_asked} change{'s' if not_asked != 1 else ''} in {where}"
     if unsure:
         text += f", and {unsure} more to look at"
     return title, f"{text}. Click to look at {'it' if not_asked + unsure == 1 else 'them'}."
