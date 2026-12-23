@@ -185,3 +185,11 @@ def test_one_error_stops_everything(
     with pytest.raises(MemoryError):
         vault.snapshot(root)
     assert [row[0] for row in vault.snapshots()] == [first]
+
+
+def test_rules_without_a_length_are_read_the_careful_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise all files whose length Windows doesn't tell would share one text."""
+    monkeypatch.setattr(vault_module, "_file_security", lambda: lambda *_: 1)
+    assert vault_module._raw_rules(str(write(tmp_path / "a.txt", b"x"))) is None

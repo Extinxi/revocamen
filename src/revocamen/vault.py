@@ -1298,7 +1298,8 @@ def _raw_rules(path: str) -> bytes | None:
     needed = ctypes.c_uint32()
     if not _file_security()(path, 1 | 4, buffer, len(buffer), ctypes.byref(needed)):
         return None
-    return buffer.raw[: needed.value]
+    # Without a length, different rules would look the same.
+    return buffer.raw[: needed.value] if 0 < needed.value <= len(buffer) else None
 
 
 @cache
