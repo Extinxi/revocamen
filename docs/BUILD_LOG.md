@@ -47,7 +47,7 @@ What was done, why, and what was learned. Newest first.
 | 10 cases with real files | 6 of 8 | 2 | 0 | 0 |
 | 5 closed cases with real files, run once | 3 of 4 | 0 | 1 | 0 |
 
-- On the staged accidents it flagged 21 of 47 unasked changes. Most of the rest were one accident, where the request was "Free some space" and nearly everything was deleted: it was unsure about all of that. One change was missed.
+- On the staged accidents it flagged 22 of 48 unasked changes, with one false flag. Most of the rest were one accident, where the request was "Free some space" and nearly everything was deleted: it was unsure about all of that. One change was missed.
 - Not tested: other models, requests in other languages, and very long requests.
 
 ## 2026-12-23: Milestone 3, tasks
