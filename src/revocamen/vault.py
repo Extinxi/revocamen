@@ -93,7 +93,8 @@ TABLES = {"snapshots", "files", "folders", "skipped"}
 # Dates and file IDs are stored as text because they can be too large for SQLite.
 # `root` is for showing, `root_key` for finding the folder whatever its letter case.
 # `rules` of a file holds inherited ones too. NULL means that they couldn't be read.
-# `folders` holds only folders with rules of their own, or whose rules couldn't be read.
+# `folders` holds every folder, also empty ones. Copies from before version 1.0 hold only
+# those with rules of their own, or whose rules couldn't be read.
 # All in one transaction, so that a crash leaves either nothing or a whole list.
 SCHEMA = f"""
 BEGIN IMMEDIATE;
@@ -290,7 +291,7 @@ class Vault:
         entries, skipped = self._with_rules_of_today(top, result, trusted)
         with ThreadPoolExecutor(WORKERS) as pool:
             rules = pool.map(lambda path: _saved_rules(_full_path(top, path)), result.folders)
-            folders = {path: now for path, now in zip(result.folders, rules) if now != ""}
+            folders = dict(zip(result.folders, rules))
         if reuse_last:
             last_id = self._same_as_last(key, note, entries, folders, skipped, started_ns)
             if last_id is not None:
@@ -362,9 +363,11 @@ class Vault:
         return row
 
     def folder_rules(self, snapshot_id: int) -> dict[str, str | None]:
-        """Return the access rules of the folders that had any of their own, by path, in
-        the form of `Entry.rules`. "" stands for the protected folder itself, and None
-        for rules that couldn't be read.
+        """Return the access rules of the folders by path, in the form of `Entry.rules`:
+        "" for none of its own, and None if they couldn't be read. The path "" stands for
+        the protected folder itself.
+
+        In a copy from before version 1.0, folders without rules of their own are missing.
 
         Raises VaultError if there is no such snapshot.
         """

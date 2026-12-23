@@ -175,7 +175,7 @@ def test_every_kind_of_change_is_reversed_and_the_undo_too(vault: Vault, root: P
     }
     assert {result.reason for result in report.results} == {""}
     assert tree(root) == before
-    assert (root / "new folder").is_dir()  # left in place, though empty
+    assert (root / "new folder").is_dir() == (os.name != "nt")  # see test_restore_folders
 
     again = run(root, vault, undo(vault, report))
     assert tree(root) == after

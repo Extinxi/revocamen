@@ -13,6 +13,7 @@ that Python made can be carried out.
 import functools
 import hashlib
 import os
+import re
 import sqlite3
 import threading
 from collections.abc import Callable, Sequence
@@ -37,12 +38,21 @@ MOST_REQUEST = 200_000  # characters of a pasted request
 MOST_FACTS = 40  # changes described in one call
 DEFAULT_LIMIT = 500 * 1024 * 1024  # larger files are left out unless the person says so
 
+# Claude Code sends some messages by itself, and its hooks don't say which. These are the
+# marks that such messages are known to begin with. A person can also paste one, so it is
+# only shown as a guess and changes nothing else.
+AUTOMATIC = re.compile(
+    r"\s*<(?:agent-message|ci-monitor-event|cross-session-message|relay|side-sessions-event"
+    r"|system-reminder|task-notification|teammate-message|wake)[\s>]"
+)
+
 OLD_PAGE = "This task has changed since the page was opened. Open it again."
 NOT_FOUND = "That isn't here any more. Open the page again."
 WRONG_INPUT = "The window sent something that can't be used."
 STILL_RUNNING = "This task has not ended yet, so it can't be undone."
 YOUR_OWN_FILES = (
-    "Files that you made or changed yourself while the task ran look like the task's own. "
+    "Files and folders that you made or changed yourself while the task ran look like the "
+    "task's own. "
     "Check the list before you undo."
 )
 
@@ -81,6 +91,8 @@ class _Undo:
 
     task_id: int | None
     plans: list[Plan]
+    # When the task ended, 0 if nobody saw it, or None for an undo that is taken back.
+    ended_ns: int | None = None
 
     def steps(self) -> list[tuple[str, int, Step]]:
         return [
@@ -406,7 +418,7 @@ class Bridge:
                 assert folder.before is not None and folder.after is not None
                 paths = {p for change in changes for p in (change.path, change.old_path) if p}
                 plans.append(plan(self._vault, folder.before, folder.after, paths))
-        return self._show(_Undo(opened.task.id, plans))
+        return self._show(_Undo(opened.task.id, plans, opened.task.ended_ns or 0))
 
     @_safe
     def plan_undo_restore(self, restore_id: int) -> dict[str, Any]:
@@ -592,6 +604,7 @@ class Bridge:
             "id": task.id,
             "tool": task.tool,
             "requests": list(task.requests),
+            "automatic": bool(AUTOMATIC.match(task.requests[0])),
             "started_ms": task.started_ns // 1_000_000,
             "ended_ms": None if task.ended_ns is None else task.ended_ns // 1_000_000,
             "ending": task.ending,
@@ -624,18 +637,20 @@ class Bridge:
 
     def _carry_out(self, job: Job, undo: _Undo, agreed: set[str]) -> dict[str, Any]:
         files: list[dict[str, str]] = []
+        folders: list[str] = []
         taken_back: list[int] = []
         problems: list[str] = []
         for number, one in enumerate(undo.plans):
             job.step("Putting files back", number, len(undo.plans))
             overwrite = [step.path for i, n, step in undo.steps() if n == number and i in agreed]
             try:
-                report = apply(self._vault, one, overwrite)
+                report = apply(self._vault, one, overwrite, made_until=undo.ended_ns)
             except (VaultError, OSError, sqlite3.Error) as error:
                 # Nothing in this folder was touched. The others must still be reported.
                 problems.append(f"{_shown(one.root)}: {explain(error)}")
                 continue
             files += [_result(one.root, result) for result in report.results]
+            folders += report.folders
             if report.finished is not None:
                 try:
                     taken_back.append(
@@ -647,7 +662,12 @@ class Bridge:
                     problems.append(f"{_shown(one.root)}: this undo can't be taken back from the app.")
             else:
                 problems.append(f"{_shown(one.root)}: this undo can't be taken back from the app.")
-        return {"files": files, "problems": problems, "restores": taken_back}
+        return {
+            "files": files,
+            "folders": folders,
+            "problems": problems,
+            "restores": taken_back,
+        }
 
 
 def _result(root: Path, result: Any) -> dict[str, str]:

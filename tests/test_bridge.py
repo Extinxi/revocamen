@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from conftest import write
+from conftest import windows, write
 from revocamen import bridge as module
 from revocamen.bridge import Bridge
 from revocamen.check import ModelGone
@@ -292,16 +292,62 @@ def test_one_folder_that_fails_does_not_hide_the_other(
     page = app.get("task", task)
     real = module.apply
 
-    def fail_first(vault: Vault, plan: Any, *arguments: Any) -> Any:
+    def fail_first(vault: Vault, plan: Any, *arguments: Any, **named: Any) -> Any:
         if plan.root.samefile(app.root):
             raise VaultError("The disk is full.")
-        return real(vault, plan, *arguments)
+        return real(vault, plan, *arguments, **named)
 
     monkeypatch.setattr(module, "apply", fail_first)
     todo = app.get("plan_undo", task, page["version"], [c["id"] for c in page["changes"]])
     done = app.do("undo", todo["token"], [])
     assert done["problems"] == [f"{app.root}: The disk is full."]
     assert [f["status"] for f in done["files"]] == ["restored"]
+
+
+@windows
+def test_the_result_names_the_folders_that_went(app: App) -> None:
+    write(app.root / "a.txt", b"one")
+    app.protect()
+    time.sleep(0.05)
+    task = app.bridge._tasks.start("claude-code", "one", "s", "1")
+    time.sleep(0.05)
+    (app.root / "made").mkdir()
+    (app.root / "made" / "new.txt").write_bytes(b"new")
+    app.bridge._tasks.end(task, "done", "1")
+    page = app.get("task", task)
+    todo = app.get("plan_undo", task, page["version"], [c["id"] for c in page["changes"]])
+    assert app.do("undo", todo["token"], [])["folders"] == ["made"]
+    assert not (app.root / "made").exists()
+
+
+def test_a_folder_stays_if_the_end_of_the_task_was_not_seen(app: App) -> None:
+    write(app.root / "a.txt", b"one")
+    app.protect()
+    task = app.bridge._tasks.start("claude-code", "one", "s", "1")
+    (app.root / "made").mkdir()
+    (app.root / "made" / "new.txt").write_bytes(b"new")
+    app.bridge._tasks.end(task, "not seen")
+    other = app.bridge._tasks.start("claude-code", "two", "t", "1")
+    app.bridge._tasks.end(other, "done", "1")
+    page = app.get("task", task)
+    todo = app.get("plan_undo", task, page["version"], [c["id"] for c in page["changes"]])
+    assert app.do("undo", todo["token"], [])["folders"] == []
+    assert list((app.root / "made").iterdir()) == []
+
+
+def test_automatic_messages_are_labelled(app: App) -> None:
+    write(app.root / "a.txt", b"one")
+    app.protect()
+    for text, expected in [
+        ("<agent-message from='x'>done</agent-message>", True),
+        ("  <system-reminder>\nnote", True),
+        ("Fix <relay> in the file", False),
+        ("<div> is not closed, fix it", False),
+        ("<relayed> is a tag of mine", False),
+    ]:
+        task = app.bridge._tasks.start("claude-code", text)
+        assert app.get("task", task)["automatic"] is expected
+        app.bridge._tasks.end(task, "done")
 
 
 def test_an_old_page_can_not_undo_a_task_that_went_on(app: App) -> None:
@@ -404,10 +450,10 @@ def test_a_restore_can_not_be_cut_off(app: App, monkeypatch: pytest.MonkeyPatch)
     second = app.get("plan_undo", task, page["version"], [page["changes"][1]["id"]])
     go_on, started, real = threading.Event(), threading.Event(), module.apply
 
-    def slow(*arguments: Any) -> Any:
+    def slow(*arguments: Any, **named: Any) -> Any:
         started.set()
         go_on.wait(20)
-        return real(*arguments)
+        return real(*arguments, **named)
 
     monkeypatch.setattr(module, "apply", slow)
     job = app.get("undo", todo["token"], [])

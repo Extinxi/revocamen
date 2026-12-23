@@ -109,6 +109,8 @@ class Report:
     restore_point: int  # snapshot of the folder just before the restore
     finished: int | None  # snapshot just after it, or None if it couldn't be made
     results: list[FileResult]
+    # Folders that the task had made and that were empty once its files were gone.
+    folders: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -197,7 +199,11 @@ def plan(
 
 
 def apply(
-    vault: Vault, plan: Plan, overwrite: Collection[str] = (), wait: float = WAIT
+    vault: Vault,
+    plan: Plan,
+    overwrite: Collection[str] = (),
+    wait: float = WAIT,
+    made_until: int | None = None,
 ) -> Report:
     """Carry out a plan and return what happened to each file.
 
@@ -211,6 +217,10 @@ def apply(
     that were changed after the task are newer, and stay, also on a file that the task
     had moved. A folder that is made again gets the rules saved with it.
 
+    A folder that is left empty is removed if the task made it. `made_until` is when the
+    task ended, in nanoseconds since 1970, because the copy after it can be much later.
+    Give 0 if that isn't known. Then no folder is removed.
+
     No other restore or snapshot of the folder can run until this one is finished.
 
     Raises VaultError if another one is still running after `wait` seconds. Raises
@@ -220,10 +230,12 @@ def apply(
     trouble with a file goes into its result instead.
     """
     with vault.hold(vault.root(plan.before_id), wait):
-        return _apply(vault, plan, overwrite)
+        return _apply(vault, plan, overwrite, made_until)
 
 
-def _apply(vault: Vault, plan: Plan, overwrite: Collection[str]) -> Report:
+def _apply(
+    vault: Vault, plan: Plan, overwrite: Collection[str], made_until: int | None
+) -> Report:
     top = _open_root(vault, plan.before_id)
     known = {
         (want.action, want.entry): want
@@ -317,10 +329,14 @@ def _apply(vault: Vault, plan: Plan, overwrite: Collection[str]) -> Report:
             carry_out(want)
 
     finished: int | None = None
+    folders: list[str] = []
     # The files are already changed, so the results must be returned whatever happens.
     with suppress(VaultError, OSError, sqlite3.Error):
+        gone = [want.entry.path for want in to_do if results[want].status == "removed"]
+        _take_away_folders(vault, plan, point, made_until, top, gone, folders)
+    with suppress(VaultError, OSError, sqlite3.Error):
         finished = vault.snapshot(Path(top), AFTER_NOTE, left_out, reread=paths)
-    return Report(point, finished, [results[want] for want in wants])
+    return Report(point, finished, [results[want] for want in wants], tuple(folders))
 
 
 def bring_back(vault: Vault, before_id: int, wait: float = WAIT) -> Report:
@@ -686,6 +702,58 @@ def _take_away(top: str, path: str, saved: Entry | None) -> None:
         time.sleep(RETRY_DELAY)
     if os.path.lexists(goal):
         raise _LeftAlone("It could not be removed")
+
+
+def _take_away_folders(
+    vault: Vault,
+    plan: Plan,
+    point: int,
+    made_until: int | None,
+    top: str,
+    gone: Iterable[str],
+    removed: list[str],
+) -> None:
+    """Remove the folders that held the files in `gone`, if the task made them and nothing
+    is left in them. Adds the path of each to `removed`.
+
+    A folder stays if it was there before the task, or if its creation date doesn't show
+    that it was made during it. Older snapshots don't list empty folders, and a new one can
+    be missing if it was made while the snapshot ran.
+    """
+    listed = vault.folder_rules(plan.before_id)
+    if "" not in listed.values() and os.name == "nt":
+        return  # from before version 1.0, so an empty folder may be missing in it
+    before, _ = vault.about(plan.before_id)
+    after, _ = vault.about(plan.after_id)
+    if made_until is not None:
+        after = min(after, made_until)
+    # Taking this undo back couldn't give such a folder its rules again.
+    unreadable = {path_key(p) for p, rules in vault.folder_rules(point).items() if rules is None}
+    known = {path_key(path) for path in vault.entries(plan.before_id)}
+    known |= {path_key(path) for path in vault.skipped(plan.before_id)}
+    known |= {path_key(path) for path in listed}
+    known |= _on_the_way_to(known)
+
+    above: dict[str, str] = {}  # key -> path
+    for path in gone:
+        while path := path.rpartition("/")[0]:
+            above[path_key(path)] = path
+    # The longest first, so that a folder is empty before the one that holds it is tried.
+    for key, path in sorted(above.items(), key=lambda item: len(item[0]), reverse=True):
+        if key in known or key in unreadable:
+            continue
+        with suppress(*FILE_TROUBLE):
+            folder = _walk(top, path)  # checks every folder above it
+            info = os.lstat(folder)
+            if is_link(info) or not stat.S_ISDIR(info.st_mode):
+                continue
+            if path_key(os.path.realpath(folder, strict=True)) != path_key(folder):
+                continue
+            born = getattr(info, "st_birthtime_ns", None)
+            if born is None or not before <= born <= after:
+                continue
+            os.rmdir(folder)  # refuses if anything at all is in it
+            removed.append(path)
 
 
 def _check_unchanged(top: str, path: str, saved: Entry | None) -> None:
