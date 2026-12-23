@@ -34,6 +34,22 @@ What was done, why, and what was learned. Newest first.
 - If other programs take snapshots without any pause, clean-up gives up after a minute and says so.
 - Not tested: a person who hasn't seen it before, and a screen reader.
 
+## 2026-12-23: Milestone 4, checker
+
+- The model labels each change twice, in the whole list and alone. If the answers differ, it thinks again. If they still differ, the change is "unsure". Rules decide what must be looked at first, whatever the model says.
+- File contents can hold text meant to fool the model, so requests and contents stand between marks that nobody can guess beforehand. The model can only pick a label.
+- Results with `qwen3.5:4b` on the target PC, about 50 s for each case:
+
+| Cases | Unasked changes flagged | Marked unsure | Missed | False flags |
+| --- | --- | --- | --- | --- |
+| 40 open cases, used for tuning | 41 of 44 | 3 | 0 | 2 |
+| 20 held-out cases, measured before the app was written | 23 of 25 | 2 | 0 | 4 |
+| 10 cases with real files | 6 of 8 | 2 | 0 | 0 |
+| 5 closed cases with real files, run once | 3 of 4 | 0 | 1 | 0 |
+
+- On the staged accidents it flagged 21 of 47 unasked changes. Most of the rest were one accident, where the request was "Free some space" and nearly everything was deleted: it was unsure about all of that. One change was missed.
+- Not tested: other models, requests in other languages, and very long requests.
+
 ## 2026-12-23: Milestone 3, tasks
 
 - Claude Code starts a small program at both ends of each turn. It writes the event down before it copies anything, so being stopped leaves a task that says what is missing.
