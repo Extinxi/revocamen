@@ -7,7 +7,8 @@ What was done, why, and what was learned. Newest first.
 - Measured first, on five real folders with 7,800 files, in medians of five runs: about 1.4 seconds went to the folders at each end of a request, and 0.95 of those to reading access rules. Starting the program took 0.13.
 - The first idea was to read the rules as bytes and turn each different value into text once. It looked safe: 7,500 files had only three values, and each gave one text. A comparison on all real files showed that it was wrong. For most files Windows also looks at the folder above to tell which rules were inherited, so the same bytes give different texts in different folders. A restore could then have set the wrong rules.
 - What is used instead: every file's bytes are still read each time, and one text is shared only by files in the same folder with the same bytes, within one snapshot. All 7,777 files and 1,707 folders gave the same text as before, and the step went from 0.95 to 0.3 seconds.
-- Tasks that ended while the app was closed used to stay "Not checked" until somebody pressed the button. The app now catches up on them at the next start. The limits, and why they are there, are in [Design](DESIGN.md).
+- Measured by the real Claude Code, which logs how long each hook takes, in medians of five requests: the wait went from 1.96 to 1.01 seconds at the start, and from 1.91 to 0.99 at the end.
+- Tasks that ended while the app was closed used to stay "Not checked" until somebody pressed the button. The app now catches up on them at the next start. The limits, and why they are there, are in [Design](DESIGN.md). Tried with the installed app: it was closed, two real requests each got a change nobody asked for, and after the next start both were checked and flagged within 50 seconds.
 - The project is complete, so the old instructions for a builder are gone from the repository. They are still in the history.
 
 ## 2026-12-23: No more pasted requests
