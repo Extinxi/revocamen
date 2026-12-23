@@ -503,4 +503,5 @@ def test_ten_thousand_small_files(vault: Vault, root: Path) -> None:
 
     second = vault.snapshot(root)
     assert vault.entries(second) == entries
-    assert time.perf_counter() - started < 60
+    # Only a guard against hanging. It took 25-32 s on the target PC and 78 s on GitHub.
+    assert time.perf_counter() - started < 240

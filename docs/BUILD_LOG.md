@@ -6,6 +6,7 @@ What was done, why, and what was learned. Newest first.
 
 - A second Claude account wrote the code. The lead reviewed every line, ran it on Windows and sent it back once.
 - Tests on the target PC: 55 passed. Two symlink tests need a right this account doesn't have, and one test is only for other systems.
+- GitHub's Windows machine also passed both symlink tests. Only a 60-second limit on the 10,000-file test failed there (78 s), so the limit is now just a guard against hanging.
 - To check the tests themselves, 22 safety checks were weakened one at a time in a copy. A test failed every time.
 - Measured on 10,000 files of 2 KB: 18 s for the first snapshot, 0.24 s for the next. Most of the first is reading each file and flushing its copy to disk.
 - The review found that `C:\ProgramData` lets every user of the PC read new files. The vault now limits its folder to the current user and SYSTEM, and doesn't open if that fails.
