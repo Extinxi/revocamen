@@ -31,6 +31,12 @@ What was done, why, and what was learned. Newest first.
 - Tried in the real window, from first start to an undo and the undo of that. File contents and names with HTML in them stayed text.
 - Clean-up of old copies is the only code that deletes saved copies. It shows what would go, and removes only that.
 - Under load, reading a saved copy sometimes failed while another program stored the same content. No copy was lost: Windows locks the file for a moment. Reading now waits up to a second. The problem was there since milestone 1.
+- An independent review of clean-up found no way that a copy in use is deleted, but five other problems, all reproduced and closed:
+  - After a "Bring it back" that stopped halfway, the nearly empty new copies pushed out the last whole one.
+  - A slow clock made new copies look old. A clock that is wrong from the very first copy, or fast during the clean-up, can't be noticed. The app therefore shows the date of the newest copy that would go, and the two newest of each folder stay in any case.
+  - A task that started during a large clean-up could wait so long that it got no copy.
+  - Removing everything couldn't be run again after it was stopped, so private copies could stay behind.
+  - It could delete files that weren't Revocamen's, in the folder for locks or behind a link.
 - If other programs take snapshots without any pause, clean-up gives up after a minute and says so.
 - Not tested: a person who hasn't seen it before, and a screen reader.
 
