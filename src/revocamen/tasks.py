@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from revocamen.changes import ChangeSet, compare, folders_above, path_key
-from revocamen.scan import is_link, long_path, plain_path, real_path
+from revocamen.scan import LEFT_OUT_REASON, is_link, long_path, plain_path, real_path
 from revocamen.vault import Vault, VaultError
 
 Ending = Literal["open", "background", "done", "failed", "interrupted", "not seen"]
@@ -37,9 +37,13 @@ WAIT_AT_END = 60
 
 BUSY_SECONDS = 10  # each use of the list takes a moment, so this is never normally reached
 FOREVER = 2**63 - 1
+KEEP_TEXT_NS = 3600 * 1_000_000_000  # of a task that changed nothing
+PASTED = "pasted"  # the tool of a request that a person pasted in the app
 
 # Stands in for a request when only background work has reported to the task.
 NO_REQUEST = "(No request: background work reported back)"
+# The same if the tool worked on long after a task that had changed nothing.
+REMOVED_REQUEST = "(The request was removed, because nothing had changed by then)"
 
 UNFINISHED = "The copying was stopped, or is still going on."
 AT_START = "It could not be saved at the start, so its changes are not known."
@@ -72,11 +76,13 @@ COMMAND_FROM_BEFORE = (
 # `only_commands` is 1 while a task waits for nothing but commands, which may never stop.
 # `next_id` is the task that closed such a task by starting.
 # A row in `requests` with `notice` 1 is a report from background work. Its text isn't
-# kept, only its key.
+# kept, only its key. 2 is a request whose text was removed.
+# `quiet` is 1 for a task that is known to have changed nothing. It isn't listed, and is 2
+# once the text of its requests is gone too.
 # A row in `sides` is one folder at the start or end of a task. While `waits` is 1, the
 # next copy of that folder is used if the task's own copy never arrives. `asked_ns` says
 # which event the row belongs to, so a slow older copy can't take the place of a newer.
-VERSION = 2
+VERSION = 3
 SCHEMA = f"""
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS folders (
@@ -95,7 +101,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     until_ns INTEGER NOT NULL,
     active_ns INTEGER NOT NULL,
     only_commands INTEGER NOT NULL DEFAULT 0,
-    next_id INTEGER
+    next_id INTEGER,
+    quiet INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS tasks_until ON tasks (until_ns);
 CREATE INDEX IF NOT EXISTS tasks_session ON tasks (session);
@@ -128,6 +135,13 @@ CREATE TABLE IF NOT EXISTS sides (
 CREATE INDEX IF NOT EXISTS sides_waiting ON sides (folder_key) WHERE waits = 1;
 PRAGMA user_version = {VERSION};
 COMMIT;
+"""
+
+
+# From the version before, which had no `quiet`.
+UPGRADE = """
+ALTER TABLE tasks ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version = 3;
 """
 
 
@@ -179,6 +193,8 @@ class Tasks:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
                 db.executescript(SCHEMA)
+            elif version == 2:
+                _upgrade(db)
             elif version != VERSION:
                 raise VaultError("The list of tasks was made by another version of Revocamen.")
         finally:
@@ -304,6 +320,7 @@ class Tasks:
             _add_request(db, task_id, key, request, notice)
             _expect_copies(db, task_id, "start", now)
             copies = [(task_id, "start")]
+            _forget_texts(db, now)
             if old is not None:
                 db.execute("UPDATE tasks SET next_id = ? WHERE id = ?", (task_id, old))
                 copies.append((old, "end"))
@@ -331,6 +348,10 @@ class Tasks:
         `went_on` says that the tool worked on after the first one. A task that was
         closed by the next request stays closed.
 
+        A task from a tool that is known to have changed nothing at all is then left out
+        of `list`, and the text of its requests is removed an hour later or at the
+        next request in its session. The tool may work on until then.
+
         Folders that can't be saved, or weren't finished, end up in `problems`. Raises
         VaultError if there is no such task and ValueError for an unknown ending.
         """
@@ -350,7 +371,7 @@ class Tasks:
             waiting = ending == "background"
             db.execute(
                 "UPDATE tasks SET state = ?, ended_ns = ?, until_ns = ?, active_ns = ?, "
-                "only_commands = ? WHERE id = ?",
+                "only_commands = ?, quiet = 0 WHERE id = ?",
                 (
                     ending,
                     None if waiting else now,
@@ -361,7 +382,40 @@ class Tasks:
                 ),
             )
             _expect_copies(db, task_id, "end", now)
+            _forget_texts(db, now)
         self._save_all([(task_id, "end")], now)
+        if not waiting:
+            self._hide_if_nothing(task_id, key, now)
+
+    def _hide_if_nothing(self, task_id: int, key: str, ended_ns: int) -> None:
+        """Take a task out of the list if its copies show for sure that nothing changed.
+
+        Only if both copies of every folder are the same one, and `key` leaves no doubt that
+        the last request has ended. If anything couldn't be saved or seen, the person must
+        be able to find the task.
+        """
+        with self._transaction() as db:
+            tool, state = db.execute(
+                "SELECT tool, state FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            if tool == PASTED or _problems(db, task_id, state):
+                return
+            if not _last_has_ended(db, task_id, key):
+                return
+        pairs = self.snapshots(task_id).values()
+        if not pairs or any(before is None or before != after for before, after in pairs):
+            return
+        for before, _ in pairs:
+            assert before is not None
+            if set(self._vault.skipped(before).values()) - {LEFT_OUT_REASON}:
+                return
+        with self._transaction() as db:
+            # Not if another event for it has come in meanwhile.
+            db.execute(
+                "UPDATE tasks SET quiet = 1 WHERE id = ? AND active_ns = ? AND quiet = 0 "
+                "AND state NOT IN ('open', 'background')",
+                (task_id, ended_ns),
+            )
 
     def find(self, tool: str, session: str, key: str = "") -> int | None:
         """Return the task in a session that has the request `key`. If there is none,
@@ -415,12 +469,17 @@ class Tasks:
 
     # The last public method on purpose: below it, "list" in a type means this method.
     def list(self, limit: int = 100, only: int | None = None) -> list[Task]:
-        """Return the newest tasks, newest first, or just the task `only` if it exists."""
+        """Return the newest tasks, newest first, or just the task `only` if it exists.
+
+        Tasks that are known to have changed nothing are only returned as `only`.
+        """
         with self._transaction() as db:
             _close_forgotten(db, time.time_ns())
+            _forget_texts(db, time.time_ns())
             rows = db.execute(
                 "SELECT id, tool, started_ns, ended_ns, state, until_ns FROM tasks "
-                "WHERE ? IS NULL OR id = ? ORDER BY id DESC LIMIT ?",
+                "WHERE CASE WHEN ? IS NULL THEN quiet = 0 ELSE id = ? END "
+                "ORDER BY id DESC LIMIT ?",
                 (only, only, limit),
             ).fetchall()
             return [
@@ -438,7 +497,9 @@ class Tasks:
             ]
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self._db, timeout=BUSY_SECONDS, isolation_level=None)
+        db = sqlite3.connect(self._db, timeout=BUSY_SECONDS, isolation_level=None)
+        db.execute("PRAGMA secure_delete = ON")  # a text that is removed is overwritten
+        return db
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
@@ -542,6 +603,37 @@ class Tasks:
         return pairs
 
 
+def _upgrade(db: sqlite3.Connection) -> None:
+    """Bring the list of the version before up to date. Another program may do so too."""
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+            for statement in UPGRADE.strip().splitlines():
+                db.execute(statement)
+        db.execute("COMMIT")
+    except BaseException:
+        db.execute("ROLLBACK")
+        raise
+
+
+def _forget_texts(db: sqlite3.Connection, now: int) -> None:
+    """Remove what was asked in tasks that changed nothing. Not at once: another hook can
+    make the tool work on after its end, and the request is then still needed."""
+    rows = db.execute(
+        "SELECT id FROM tasks WHERE quiet = 1 AND (active_ns < ? OR (session != '' AND EXISTS "
+        "(SELECT 1 FROM tasks AS newer WHERE newer.session = tasks.session "
+        "AND newer.tool = tasks.tool AND newer.id > tasks.id)))",
+        (now - KEEP_TEXT_NS,),
+    ).fetchall()
+    for (task_id,) in rows:
+        # Only the key is still needed, in case the tool does work on.
+        db.execute(
+            "UPDATE requests SET request = '', notice = 2 WHERE task_id = ? AND notice = 0",
+            (task_id,),
+        )
+        db.execute("UPDATE tasks SET quiet = 2 WHERE id = ?", (task_id,))
+
+
 def _state(db: sqlite3.Connection, task_id: int) -> str:
     row = db.execute("SELECT state FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if row is None:
@@ -605,8 +697,10 @@ def _end_counts(
         return went_on or ending not in known
     # It is closed. If the next request did that, its turn had ended already. Only the
     # same event once more can still arrive, and it must not open the task again.
-    row = db.execute("SELECT next_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
-    if row[0] is not None:
+    next_id, quiet = db.execute(
+        "SELECT next_id, quiet FROM tasks WHERE id = ?", (task_id,)
+    ).fetchone()
+    if next_id is not None:
         return False
     # After Esc, the next request can be written down before the end of the first one,
     # and join its task. The end of that request must still count. So must a late end of
@@ -614,7 +708,24 @@ def _end_counts(
     joined = db.execute(
         "SELECT 1 FROM requests WHERE task_id = ? AND key = ?", (task_id, key)
     ).fetchone()
-    return bool(key and joined) and (went_on or not known - {"background"})
+    # Another kind of end, for a task that isn't listed, means that the tool worked on after
+    # the first one. It may have changed something since.
+    worked_on = quiet and ending not in known
+    return bool(key and joined) and (went_on or worked_on or not known - {"background"})
+
+
+def _last_has_ended(db: sqlite3.Connection, task_id: int, key: str) -> bool:
+    """Whether the newest request of a task is known to have ended. An end without a key is
+    about the whole session. A request without one can't be found again if the tool works
+    on, so then the answer is no."""
+    (newest,) = db.execute(
+        "SELECT key FROM requests WHERE task_id = ? ORDER BY id DESC LIMIT 1", (task_id,)
+    ).fetchone()
+    ended = db.execute(
+        "SELECT 1 FROM ends WHERE task_id = ? AND key = ? AND ending != 'background'",
+        (task_id, newest),
+    ).fetchone()
+    return bool(newest) and (not key or ended is not None)
 
 
 def _expect_copies(db: sqlite3.Connection, task_id: int, side: str, now: int) -> None:
@@ -692,16 +803,20 @@ def _close_unseen(db: sqlite3.Connection, task_id: int, now: int) -> None:
 
 def _requests(db: sqlite3.Connection, task_id: int) -> tuple[str, ...]:
     rows = db.execute(
-        "SELECT request FROM requests WHERE task_id = ? AND notice = 0 ORDER BY id", (task_id,)
+        "SELECT request, notice FROM requests WHERE task_id = ? AND notice != 1 ORDER BY id",
+        (task_id,),
     )
-    return tuple(request for (request,) in rows) or (NO_REQUEST,)
+    return tuple(REMOVED_REQUEST if notice else request for request, notice in rows) or (
+        NO_REQUEST,
+    )
 
 
 def _overlaps(
     db: sqlite3.Connection, task_id: int, started: int, until: int
 ) -> tuple[int, ...]:
     rows = db.execute(
-        "SELECT id FROM tasks WHERE until_ns > ? AND started_ns < ? AND id != ? ORDER BY id",
+        "SELECT id FROM tasks WHERE until_ns > ? AND started_ns < ? AND id != ? "
+        "AND quiet = 0 ORDER BY id",  # those that changed nothing can't be the cause
         (started, until, task_id),
     ).fetchall()
     return tuple(

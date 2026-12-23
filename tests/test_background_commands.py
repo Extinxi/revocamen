@@ -158,6 +158,7 @@ def test_notification_while_no_task_waits_is_a_task_of_its_own(
     tasks: Tasks, project: Path, send: Send
 ) -> None:
     send(prompt("p1", "one"))
+    write(project / "one.txt", b"x")
     send(stop("p1"))
     send(prompt("p2", NOTICE))
     send(prompt("p2", NOTICE))  # the same event twice

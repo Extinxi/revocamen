@@ -27,6 +27,7 @@ LEADS_ELSEWHERE = 0x20000000
 CLOUD_ONLY = 0x1000 | 0x40000 | 0x400000
 
 LINK_REASON = "It is a link to another place"
+LEFT_OUT_REASON = "It is on the list of things to leave out"
 CLOUD_REASON = "It exists only in the cloud"
 CHANGING_REASON = "It kept changing while it was being read"
 
@@ -135,7 +136,7 @@ def scan_with(
         for child in children:
             path = prefix + child.name
             if os.path.normcase(path) in left_out:
-                skipped[path] = "It is on the list of things to leave out"
+                skipped[path] = LEFT_OUT_REASON
                 continue
             try:
                 # The listing can hold an old size and date for hard links and for

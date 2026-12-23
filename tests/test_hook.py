@@ -145,9 +145,10 @@ def test_command_subagent_and_file_outside_the_project(
     [("Interrupt", "interrupted"), ("StopFailure", "failed"), ("SessionEnd", "interrupted")],
 )
 def test_other_ways_to_end(
-    tasks: Tasks, send: Callable[[dict], None], name: str, ending: str
+    tasks: Tasks, project: Path, send: Callable[[dict], None], name: str, ending: str
 ) -> None:
     send(event("UserPromptSubmit", prompt="one"))
+    write(project / "a.txt", b"new")
     send(event(name))
     assert tasks.list()[0].ending == ending
 
@@ -383,7 +384,8 @@ def test_five_thousand_unchanged_files(
     first = start_hook(vault, event("UserPromptSubmit", prompt="one"), environment, tmp_path)
     last = start_hook(vault, event("Stop", background_tasks=[]), environment, tmp_path)
     print(f"\n5,000 unchanged files: {first:.2f} s at the start, {last:.2f} s at the end")
-    (task,) = tasks.list()
+    assert tasks.list() == []  # nothing changed, so there is nothing to show
+    (task,) = tasks.list(only=1)
     # No problems also means that it was done within the limit of the hook.
     assert task.problems == ()
     before, after = tasks.snapshots(task.id)[path]

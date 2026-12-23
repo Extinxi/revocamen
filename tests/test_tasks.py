@@ -249,7 +249,8 @@ def test_many_events_at_the_same_moment(vault: Vault, tasks: Tasks) -> None:
     with ThreadPoolExecutor(8) as pool:
         ids = list(pool.map(turn, range(8)))
     assert len(set(ids)) == 8
-    assert {task.requests for task in tasks.list()} == {(f"request {n}",) for n in range(8)}
+    found = [task for task_id in ids for task in tasks.list(only=task_id)]
+    assert {task.requests for task in found} == {(f"request {n}",) for n in range(8)}
     assert all((task.ending, task.problems) == ("done", ()) for task in tasks.list())
 
 

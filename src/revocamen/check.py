@@ -33,7 +33,7 @@ from revocamen.describe import (
     holds_secret,
     is_secret_file,
 )
-from revocamen.tasks import NO_REQUEST
+from revocamen.tasks import NO_REQUEST, REMOVED_REQUEST
 
 Label = Literal["asked", "needed", "not_asked", "unsure"]
 
@@ -247,7 +247,7 @@ def check(
 ) -> list[Finding]:
     """Return one finding for each description, in the same order.
 
-    `request` is all the person asked for in the task. If it is empty or NO_REQUEST, the
+    `request` is all the person asked for in the task. If it is empty or one of the two that stand for none, the
     model isn't asked. `worked_in` is the folder the task worked in, in the same form as
     the paths, or "" if that isn't known.
 
@@ -259,7 +259,7 @@ def check(
     it had judged by then counts, and the rest is `unsure`.
     """
     descriptions = list(descriptions)
-    if request.strip() in ("", NO_REQUEST):
+    if request.strip() in ("", NO_REQUEST, REMOVED_REQUEST):
         return _by_rules(descriptions, NOTHING_ASKED, worked_in)
     if not descriptions:
         return []
