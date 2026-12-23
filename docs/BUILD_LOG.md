@@ -31,8 +31,9 @@ What was done, why, and what was learned. Newest first.
 - Tried in the real window, from first start to an undo and the undo of that. File contents and names with HTML in them stayed text.
 - Clean-up of old copies is the only code that deletes saved copies. It shows what would go, and removes only that.
 - Under load, reading a saved copy sometimes failed while another program stored the same content. No copy was lost: Windows locks the file for a moment. Reading now waits up to a second. The problem was there since milestone 1.
-- An independent review of clean-up found no way that a copy in use is deleted, but five other problems, all reproduced and closed:
+- An independent review of clean-up found no way that a copy in use is deleted, but five other problems, and a check of the fixes a sixth. All were reproduced and closed:
   - After a "Bring it back" that stopped halfway, the nearly empty new copies pushed out the last whole one.
+  - The same could happen if tasks ran in the half folder afterwards. The copy a folder was brought back from now stays for 30 days.
   - A slow clock made new copies look old. A clock that is wrong from the very first copy, or fast during the clean-up, can't be noticed. The app therefore shows the date of the newest copy that would go, and the two newest of each folder stay in any case.
   - A task that started during a large clean-up could wait so long that it got no copy.
   - Removing everything couldn't be run again after it was stopped, so private copies could stay behind.
@@ -86,12 +87,13 @@ What was done, why, and what was learned. Newest first.
   - A file of the user's own, moved by the task over a saved one, was replaced without asking. It now needs a yes.
   - Files that only inherited their rules could come back more open in three cases: their folder was made again by the task, it was made private after the task, or the file had come from a private folder. Snapshots now store inherited rules too, and a file never comes back open to more people than those rules allow.
   - Two are left as known limits, below.
-- A fifth review, of those fixes, found six more, all reproduced. Four are closed, one mostly, and one is left on purpose. A last check added a seventh, also closed:
+- A fifth review, of those fixes, found six more, all reproduced. Four are closed, one mostly, and one is left on purpose. Two last checks added two more, also closed:
   - After the owner changed a folder's rules, even to stricter ones, a private file in it could come back open. This one was new.
   - A rule that shuts somebody out could end up in the wrong place. Windows uses the first rule that fits, so the owner could be shut out, or a guest let in.
   - Rules with a condition were taken for rules that shut people out.
   - An older file of the user's own that was edited during the task before it was moved over a saved one was replaced without a yes. This can still happen if both files have the same creation date.
   - A check of these fixes found one more, older than them: a private file that its owner had saved again since, in a program that replaces the file, came back open.
+  - The fix for that threw away the owner's newer choice of who may open a file, if it had been saved again too.
   - A program that replaces a file and keeps an old date can cause a question that isn't needed. That is the safe side, so it stays.
 - The new tests also caught a mistake by the lead: unchanged files in subfolders lost their saved access rules.
 - 2,142 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.

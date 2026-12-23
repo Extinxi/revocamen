@@ -10,7 +10,7 @@ import pytest
 
 from conftest import windows, write
 from revocamen import app, storage, vault as vault_module
-from revocamen.restore import AFTER_NOTE, BEFORE_NOTE, apply, plan
+from revocamen.restore import AFTER_NOTE, BEFORE_NOTE, EMPTY_NOTE, apply, plan
 from revocamen.storage import DAY_NS, clean_up, plan_clean_up
 from revocamen.tasks import Tasks
 from revocamen.vault import Vault, VaultError
@@ -445,3 +445,24 @@ def test_nothing_is_removed_through_a_link_or_among_the_locks(
     storage.remove_everything(vault)
     assert theirs.exists() and mine.exists()
     assert (vault.folder / "objects" / "ab").exists()
+
+
+def test_the_copy_a_folder_was_brought_back_from_stays_for_a_month(
+    vault: Vault, tasks: Tasks, root: Path
+) -> None:
+    whole = versions(vault, root, 3)
+    (root / "a.txt").unlink()
+    empty = vault.snapshot(root, EMPTY_NOTE)
+    versions(vault, root, 3, days_ago=0)  # tasks in the half folder
+    todo = plan_clean_up(vault, tasks, ago(10))
+    assert todo.snapshots == tuple(whole[:2])
+    date(vault, empty, 35)
+    assert whole[2] in plan_clean_up(vault, tasks, ago(10)).snapshots
+
+
+def test_a_slow_disk_ends_a_step_early(vault: Vault) -> None:
+    for number in range(5):
+        name = f"{number:064x}"
+        write(vault.folder / "objects" / name[:2] / name, b"unused")
+    assert len(list(vault.sweep(seconds=-1))) == 6
+    assert not stored(vault)

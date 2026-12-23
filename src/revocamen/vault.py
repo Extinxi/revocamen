@@ -491,7 +491,8 @@ class Vault:
         with closing(self._connect()) as db, db:
             # Contents are deleted after this, so it must be on the disk by then, even if
             # the power goes.
-            db.execute("PRAGMA synchronous = EXTRA")
+            db.execute("PRAGMA journal_mode = TRUNCATE")
+            db.execute("PRAGMA synchronous = FULL")
             for table, column in (
                 ("files", "snapshot_id"),
                 ("folders", "snapshot_id"),
@@ -500,9 +501,10 @@ class Vault:
             ):
                 db.executemany(f"DELETE FROM {table} WHERE {column} = ?", ids)
 
-    def sweep(self, at_once: int = 1000) -> Iterator[int]:
+    def sweep(self, at_once: int = 1000, seconds: float = 1.0) -> Iterator[int]:
         """Remove the contents that no snapshot uses, and unfinished copies that a crash
-        left. Gives the number of bytes that came free after each short step.
+        left. Gives the number of bytes that came free after each step, which ends after
+        `at_once` files or about so many `seconds`, since an AI tool may be waiting.
 
         It lets waiting restores and snapshots run between two steps, and may be stopped
         there: the next sweep finds the rest. A content that is in use stays until then
@@ -521,18 +523,21 @@ class Vault:
         with self.hold_all():  # nobody is storing anything now
             freed = sum(map(_remove, self._unfinished()))
         yield freed  # not while everybody waits
-        for start in range(0, len(unused), at_once):
+        while unused:
             with self.hold_all():
+                until = time.monotonic() + seconds
                 # A snapshot that finished since then may use an old content again, and
                 # none is running now.
                 with closing(self._connect()) as db:
                     again = db.execute("SELECT sha256 FROM files WHERE snapshot_id > ?", (last,))
                     used = {sha256 for (sha256,) in again}
-                freed = sum(
-                    _remove(self._content_path(sha256))
-                    for sha256 in unused[start : start + at_once]
-                    if sha256 not in used
-                )
+                freed = 0
+                for _ in range(min(at_once, len(unused))):
+                    sha256 = unused.pop()
+                    if sha256 not in used:
+                        freed += _remove(self._content_path(sha256))
+                    if time.monotonic() > until:
+                        break
             yield freed
             # Who waits looks every POLL seconds, and must get a chance to go first.
             time.sleep(POLL * 3)

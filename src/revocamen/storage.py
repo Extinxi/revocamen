@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from revocamen.changes import path_key
-from revocamen.restore import RESTORE_NOTES
+from revocamen.restore import EMPTY_NOTE, RESTORE_NOTES
 from revocamen.tasks import Tasks
 from revocamen.vault import Vault, VaultError
 
@@ -111,6 +111,10 @@ def _choose(vault: Vault, tasks: Tasks, before_ns: int) -> tuple[set[int], int]:
             started_ns = latest[folder] = max(started_ns, latest[folder])
         if note in RESTORE_NOTES and started_ns > now - KEEP_RESTORES_NS:
             needed.add(snapshot_id)
+            if note == EMPTY_NOTE:
+                # The copy that a folder was brought back from. That may have stopped
+                # halfway, and tasks may have made newer copies of the half folder since.
+                needed.update(by_tasks[folder][-1:])
         if started_ns < before_ns:
             old.add(snapshot_id)
     # A restore that stopped halfway leaves copies of a folder that isn't whole. Those must
