@@ -32,12 +32,13 @@ protected folders ──────scan──────▶ vault ────
 | `changes` | Compares two manifests: created, edited, deleted, moved. |
 | `check` | Rules first, then the local model. Gives each change a label and a short reason. |
 | `restore` | Makes a plan, saves the current state, applies the plan and verifies hashes. |
-| `api` | Local web server for the app window and hooks. |
+| `describe` | Turns a change into short facts for the model and the person. |
+| `bridge` | The only functions the app window can call. |
 | `ui` | Timeline, task page, compare view, restore, settings. |
 
 ## Decisions
 
-- **Python 3.13, SQLite, FastAPI, and a web interface shown in a desktop window with pywebview.** The checker and its tests are the heart of the project and fit Python best. PyInstaller and Inno Setup make the installer.
+- **Python 3.13, SQLite, and a web interface shown in a desktop window with pywebview.** The page calls Python directly, so there is no local web server for another program to reach. The checker and its tests are the heart of the project and fit Python best. PyInstaller and Inno Setup make the installer.
 - **Real copies in the vault.** Contents are stored once per hash. Compression waits until disk use is a measured problem.
 - **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later. The vault refuses a folder that holds other files, because making it private would change who can open them.
 - **No admin rights in the first version.**
@@ -76,7 +77,7 @@ File contents and paths are untrusted text and may contain instructions aimed at
 ## Privacy and security
 
 - The vault holds copies of secrets such as `.env` files. Contents never go into logs, test data or a network call.
-- The local server listens on 127.0.0.1 only, needs a random token, and checks the Host and Origin headers.
+- There is no local server. The window loads only files from the app, and text from requests and files is never shown as HTML.
 - A hook failure never stops the AI tool, but the app shows that the task wasn't covered.
 
 ## Limits to tell users
