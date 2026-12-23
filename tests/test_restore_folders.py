@@ -6,6 +6,7 @@ import subprocess
 import time
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import windows, write
@@ -115,8 +116,8 @@ def test_a_folder_whose_rules_cannot_be_read_stays(
     after = saved(vault, root)
     real = vault_module._saved_rules
 
-    def unreadable(place: str) -> str | None:
-        return None if place.endswith("made") else real(place)
+    def unreadable(place: str, *rest: Any) -> str | None:
+        return None if place.endswith("made") else real(place, *rest)
 
     monkeypatch.setattr(vault_module, "_saved_rules", unreadable)
     assert undo(vault, before, after).folders == () and folders(root) == {"made"}
