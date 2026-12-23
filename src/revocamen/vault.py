@@ -844,15 +844,14 @@ def _give_rules(target: str, rules: str) -> None:
         raise _rules_not_set()
     if not lets_in_more(now_text, rules):
         return
+    # Windows goes through the rules in order and the first that fits decides, so the saved
+    # order stays. New rules against somebody go before the first one that lets others in.
     saved, now = _rule_list(rules), _rule_list(now_text)
-    kept = [rule for rule in dict.fromkeys(now + saved) if not rule.startswith("A")]
-    kept += [
-        rule
-        for rule in dict.fromkeys(saved)
-        if rule.startswith("A") and (not _is_for_others(rule) or rule in now)
-    ]
+    kept = [r for r in dict.fromkeys(saved) if not _is_for_others(r) or r in now]
+    first = next((n for n, rule in enumerate(kept) if _is_for_others(rule)), len(kept))
+    kept[first:first] = [r for r in dict.fromkeys(now) if _denies(r) and r not in saved]
     user = _user_in_rules()
-    if not any(rule.startswith("A") and rule.split(";")[5] == user for rule in kept):
+    if not any(rule.startswith("A;") and rule.split(";")[5] == user for rule in kept):
         kept.append(f"A;;FA;;;{user}")
     set_rules(target, _rules_text(True, kept))
 
@@ -863,8 +862,14 @@ def lets_in_more(rules: str, than: str) -> bool:
     if os.name != "nt":
         return bool(int(rules, 8) & ~int(than, 8))
     here, there = _rule_list(rules), _rule_list(than)
-    return any(_is_for_others(rule) and rule not in there for rule in here) or any(
-        not rule.startswith("A") and rule not in here for rule in there
+    if any(_is_for_others(rule) and rule not in there for rule in here):
+        return True
+    if not any(map(_denies, there)):
+        return False
+    # The first rule that fits decides, so a rule against somebody also needs its place.
+    return any(_denies(rule) and rule not in here for rule in there) or (
+        [r for r in dict.fromkeys(here) if r in there]
+        != [r for r in dict.fromkeys(there) if r in here]
     )
 
 
@@ -872,8 +877,14 @@ def _rule_list(rules: str) -> list[str]:
     return [_not_inherited(rule) for rule in _each_rule(rules)]
 
 
+def _denies(rule: str) -> bool:
+    return rule.partition(";")[0] in {"D", "OD", "XD"}
+
+
 def _is_for_others(rule: str) -> bool:
-    return rule.startswith("A") and rule.split(";")[5] not in {_user_in_rules(), "SY", "BA"}
+    """Whether a rule lets in somebody else. A kind we don't know counts as one that does,
+    such as XA, which has a condition."""
+    return not _denies(rule) and rule.split(";")[5] not in {_user_in_rules(), "SY", "BA"}
 
 
 def _user_in_rules() -> str:
@@ -940,6 +951,14 @@ def keep_rules(source: str, target: str) -> None:
 def has_own_rules(rules: str) -> bool:
     """Whether a file with these rules, from an Entry, has any besides inherited ones."""
     return _own_rules(rules) != (False, [])
+
+
+def own_rules_differ(rules: str, others: str) -> bool:
+    """Whether somebody gave the file itself other rules. What it inherits doesn't count,
+    since that also changes when only the folder's rules do."""
+    if os.name != "nt":
+        return rules != others
+    return _own_rules(rules) != _own_rules(others)
 
 
 def _own_rules(rules: str) -> tuple[bool, list[str]]:

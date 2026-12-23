@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Collection
 from contextlib import closing
 from pathlib import Path
@@ -35,7 +36,7 @@ from revocamen.restore import (
     plan,
 )
 from revocamen.scan import CannotRead, Entry, long_path, real_path
-from revocamen.vault import Vault, VaultError
+from revocamen.vault import Vault, VaultError, set_rules
 
 LONG = "/".join(["mappe-æøå-🎉-" + "x" * 40] * 6)
 
@@ -1437,3 +1438,97 @@ def test_crash_loses_nothing_and_the_same_plan_finishes_the_job(
     report = run(root, reopened, todo)
     assert set(statuses(report).values()) <= {"restored", "removed", "already"}
     assert without_leftovers() == before
+
+
+def _everyone_but(first: str = "") -> str:
+    """Folder rules that let in everybody, after the rules in `first`."""
+    return f"D:P{first}(A;OICI;FA;;;{user_name()})(A;OICI;FR;;;WD)"
+
+
+@windows
+def test_a_change_to_the_folder_alone_never_opens_a_private_file(vault: Vault, root: Path) -> None:
+    set_rules(str(root), _everyone_but() + "(A;OICI;FR;;;BU)")
+    secret = write(root / "secret.txt", b"secret")
+    keep_to_owner(secret)
+    before = vault.snapshot(root)
+    write(root / "new.tmp", b"by the task")
+    os.replace(root / "new.tmp", secret)  # this one gets the folder's open rules
+    after = vault.snapshot(root)
+    set_rules(str(root), _everyone_but())  # the owner shuts out some users
+    assert statuses(apply(vault, plan(vault, before, after))) == {"secret.txt": "restored"}
+    assert "WD)" not in vault_module._access_rules(str(secret))
+
+
+@windows
+def test_a_moved_private_file_stays_private_if_only_the_folder_changes(
+    vault: Vault, root: Path
+) -> None:
+    set_rules(str(root), _everyone_but() + "(A;OICI;FR;;;BU)")
+    secret = write(root / "secret.txt", b"secret")
+    keep_to_owner(secret)
+    before = vault.snapshot(root)
+    write(root / "copy.txt", b"secret")  # "moved" by a copy and a removal
+    secret.unlink()
+    after = vault.snapshot(root)
+    set_rules(str(root), _everyone_but())
+    apply(vault, plan(vault, before, after))
+    assert secret.read_bytes() == b"secret"
+    assert "WD)" not in vault_module._access_rules(str(secret))
+
+
+@windows
+def test_a_rule_against_everybody_does_not_shut_out_the_owner(vault: Vault, root: Path) -> None:
+    me = user_name()
+    folder = f"D:P(D;OIIO;FR;;;WD)(A;OICI;FA;;;{me})"
+    set_rules(str(root), folder)
+    mine = root / "mine.txt"
+    mine.write_bytes(b"mine")
+    set_rules(str(mine), f"D:(A;;FA;;;{me})")
+    before = vault.snapshot(root)
+    mine.unlink()
+    after = vault.snapshot(root)
+    set_rules(str(root), folder + "(A;OICI;FR;;;BU)")
+    assert statuses(apply(vault, plan(vault, before, after))) == {"mine.txt": "restored"}
+    assert mine.read_bytes() == b"mine"
+    assert "BU)" not in vault_module._access_rules(str(mine))
+
+
+@windows
+def test_a_rule_against_somebody_keeps_its_place_before_the_open_ones(
+    vault: Vault, root: Path
+) -> None:
+    guests_out = f"D:P(D;OICI;FR;;;BG)(A;OICI;FA;;;{user_name()})"
+    set_rules(str(root), guests_out)
+    secret = write(root / "private" / "secret.txt", b"secret")
+    set_rules(str(root / "private"), guests_out + "(A;OICI;FR;;;WD)")
+    before = vault.snapshot(root)
+    shutil.rmtree(root / "private")
+    (root / "private").mkdir()
+    set_rules(str(root / "private"), "D:(A;OICI;FR;;;WD)")
+    after = vault.snapshot(root)
+    apply(vault, plan(vault, before, after))
+    rules = vault_module._rule_list(vault_module._access_rules(str(secret)))
+    assert rules.index("D;;FR;;;BG") < rules.index("A;;FR;;;WD")
+
+
+@windows
+def test_a_rule_with_a_condition_counts_as_letting_people_in() -> None:
+    me = f"(A;;FA;;;{user_name()})"
+    conditional = "(XA;ID;FR;;;WD;(Member_of {SID(WD)}))"
+    assert vault_module.lets_in_more("D:" + me + conditional, "D:" + me)
+    assert not vault_module.lets_in_more("D:" + me, "D:" + me + conditional)
+    assert vault_module.lets_in_more("D:" + me, "D:" + me + "(XD;;FR;;;WD;(Member_of {SID(WD)}))")
+
+
+@windows
+def test_an_older_file_edited_during_the_task_still_needs_a_yes(vault: Vault, root: Path) -> None:
+    draft = write(root / "drafts" / "report.txt", b"my own draft")
+    time.sleep(0.05)  # so that the two get different creation dates
+    write(root / "report.txt", b"old report")
+    before = vault.snapshot(root, excluded=["drafts"])
+    with open(draft, "ab") as out:
+        out.write(b", with one more line")
+    os.replace(draft, root / "report.txt")
+    after = vault.snapshot(root, excluded=["drafts"])
+    (step,) = plan(vault, before, after).steps
+    assert step.state == "conflict"
