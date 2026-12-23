@@ -24,7 +24,8 @@ SECONDS = 60
 def self_test(report: Path) -> int:
     """Write what worked to `report`, and return 0 if all of it did."""
     lines: list[str] = []
-    base = Path(tempfile.mkdtemp(prefix="revocamen-self-test-"))
+    # Resolved, because the app shows full names, and TEMP can hold a short one (RUNNER~1).
+    base = Path(tempfile.mkdtemp(prefix="revocamen-self-test-")).resolve()
     try:
         _hook_and_undo(base, lines)
         _window(base, lines)
@@ -98,12 +99,14 @@ def _window(base: Path, lines: list[str]) -> None:
         js_api=Bridge(vault, base / "settings.json", lambda: None),
     )  # fmt: skip
     seen = []
+    shown = ""
 
     def look() -> None:
+        nonlocal shown
         until = time.monotonic() + SECONDS
         while not seen and time.monotonic() < until:
-            text = window.evaluate_js("document.getElementById('page').innerText") or ""
-            if str(base / "project").casefold() in str(text).casefold():
+            shown = str(window.evaluate_js("document.getElementById('page').innerText"))
+            if str(base / "project").casefold() in shown.casefold():
                 seen.append(True)
             time.sleep(0.2)
         window.destroy()
@@ -114,5 +117,5 @@ def _window(base: Path, lines: list[str]) -> None:
     guard.start()
     webview.start(look, gui="edgechromium", http_server=False, private_mode=True)
     guard.cancel()
-    assert seen, "the window showed nothing"
+    assert seen, f"the window showed only: {shown[:300]}"
     lines.append("The window opens and talks to Python")
