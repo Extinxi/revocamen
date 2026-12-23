@@ -1,5 +1,6 @@
-"""Draws docs/assets/raven.ico from raven.svg: the black raven on a white tile, so that it
-shows on light and dark taskbars.
+"""Draws docs/assets/raven.ico from raven.svg: the white raven with a thin dark edge and
+nothing behind it. On a dark taskbar only the raven is seen, and on a light one the edge
+shows its shape. A pinned program has one icon for both, so it can't be two pictures.
 
     python packaging/make_icon.py
 
@@ -14,9 +15,11 @@ from pathlib import Path
 ASSETS = Path(__file__).resolve().parent.parent / "docs" / "assets"
 SIZES = (16, 24, 32, 48, 64, 256)
 BOX = 512  # the logo's own size
-FINE = 6  # points per pixel, in each direction
+FINE = 12  # lines per row of pixels
+WHITE, DARK = 255, 19
 
 Point = tuple[float, float]
+Span = tuple[float, float]
 
 
 def outlines(path: str) -> list[list[Point]]:
@@ -62,29 +65,52 @@ def crossings(shapes: list[list[Point]], y: float) -> list[float]:
     return sorted(found)
 
 
+def near(shapes: list[list[Point]], y: float, reach: float) -> list[Span]:
+    """Where a line at `y` comes closer to an outline than `reach`."""
+    spans = []
+    for shape in shapes:
+        for (x0, y0), (x1, y1) in zip(shape, shape[1:] + shape[:1]):
+            steps = 1 + int(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 / 2)
+            for step in range(steps):
+                off = y - y0 - (y1 - y0) * step / steps
+                if abs(off) < reach:
+                    x, half = x0 + (x1 - x0) * step / steps, (reach**2 - off**2) ** 0.5
+                    spans.append((x - half, x + half))
+    return spans
+
+
+def fill(row: list[float], spans: list[Span]) -> None:
+    """Add how much of each pixel the spans cover. Where they overlap counts once."""
+    done = 0.0
+    for start, end in sorted(spans):
+        start, end = max(start, done), min(end, len(row))
+        for column in range(int(start), min(int(end) + 1, len(row))):
+            row[column] += max(0.0, min(end, column + 1) - max(start, column)) / FINE
+        done = max(done, end)
+
+
 def draw(shapes: list[list[Point]], size: int) -> bytes:
     """One picture as PNG."""
-    corner, edge = 0.2 * BOX, BOX
-    scale, move = 0.8, 0.1 * BOX  # the raven inside the tile
-    points = size * FINE
+    edge = max(0.9, size / 36)  # in pixels
+    xs, ys = zip(*(point for shape in shapes for point in shape))
+    scale = (size - 2 * edge) / (max(xs) - min(xs))
+    left = size / 2 - scale * (min(xs) + max(xs)) / 2
+    top = size / 2 - scale * (min(ys) + max(ys)) / 2
+    shapes = [[(left + x * scale, top + y * scale) for x, y in shape] for shape in shapes]
     rows = []
     for row in range(size):
-        ink, tile = [0] * size, [0] * size
+        raven, both = [0.0] * size, [0.0] * size
         for part in range(FINE):
-            y = (row * FINE + part + 0.5) * BOX / points
-            over = max(corner - y, y - (edge - corner), 0)
-            side = corner - (corner**2 - over**2) ** 0.5
-            across = crossings(shapes, (y - move) / scale)
-            for column in range(points):
-                x = (column + 0.5) * BOX / points
-                if side <= x <= edge - side:
-                    tile[column // FINE] += 1
-                    inside = sum(edge_x < (x - move) / scale for edge_x in across) % 2
-                    ink[column // FINE] += inside
+            y = row + (part + 0.5) / FINE
+            across = crossings(shapes, y)
+            fill(raven, list(zip(across[::2], across[1::2])))
+            # The eye is filled too, so that it is dark on every background.
+            whole = [span for s in shapes for c in [crossings([s], y)] for span in zip(c[::2], c[1::2])]
+            fill(both, whole + near(shapes, y, edge))
         line = bytearray([0])
-        for black, white in zip(ink, tile):
-            grey = round(255 - (255 - 17) * black / white) if white else 255
-            line += bytes([grey, grey, grey, round(255 * white / FINE**2)])
+        for white, all_of_it in zip(raven, both):
+            grey = round(DARK + (WHITE - DARK) * min(1, white / all_of_it)) if all_of_it else DARK
+            line += bytes([grey, grey, grey, round(255 * min(1, all_of_it))])
         rows.append(bytes(line))
     head = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     parts = ((b"IHDR", head), (b"IDAT", zlib.compress(b"".join(rows), 9)), (b"IEND", b""))
