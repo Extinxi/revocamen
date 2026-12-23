@@ -91,7 +91,7 @@ button:disabled { opacity: .45; cursor: default; }
 .tag.not_asked, .alarm { color: var(--alarm); }
 .tag.unsure { color: var(--doubt); }
 .tag.asked, .tag.needed { color: var(--soft); font-weight: 400; }
-.empty { text-align: center; padding: 56px 24px; }
+.empty { margin-top: 18px; text-align: center; padding: 56px 24px; }
 .empty .mark { width: 52px; height: 52px; margin: 0 auto 16px; }
 .empty .lead { max-width: 46ch; margin-inline: auto; }
 
