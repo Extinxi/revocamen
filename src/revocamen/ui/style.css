@@ -54,8 +54,6 @@ p { margin-block: 0 12px; }
 .space { justify-content: space-between; }
 .card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--round); overflow: hidden; }
 .card + .card, .card + .place { margin-block-start: 12px; }
-.pad { padding: 18px 20px; }
-.pad > :last-child { margin-block-end: 0; }
 
 button.do, button.plain { font: inherit; padding: 8px 16px; border-radius: var(--round-small); cursor: pointer; border: 1px solid var(--press); white-space: nowrap; }
 button.do { background: var(--press); color: var(--on-press); font-weight: 600; }
