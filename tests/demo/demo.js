@@ -2,7 +2,7 @@
 // is invented. See make.py.
 'use strict';
 (() => {
-  const now = new Date('2026-12-22T19:40:00').getTime();
+  const now = new Date().setHours(19, 40, 0, 0);
   const change = (id, kind, path, label, reason, extra) => ({ id, folder: 0, kind, path, old_path: null, label, reason, source: 'model', on_top: false, ...extra });
   const changes = [
     change('0:0', 'deleted', 'Photos/2023/garden-07.jpg', 'not_asked', 'You asked to sort the photos, not to delete any. It deletes or empties a file, and the request does not clearly ask for that.', { on_top: true }),
@@ -24,7 +24,8 @@
   const answers = {
     overview: () => ({ folders: welcome ? [] : [folder], suggested: welcome ? [{ pick: 'd', path: 'C:\\Users\\Kim\\Documents' }, { pick: 'e', path: 'C:\\Users\\Kim\\Desktop' }] : [], claude: { connected: !welcome, problem: '' }, welcome_done: !welcome, running: [] }),
     model_ready: () => true, finish_welcome: () => null, pick: () => null,
-    choices: () => ({ check_by_itself: true, stay_open: true, start_with_windows: false }), choose: () => null,
+    choices: () => ({ check_by_itself: true, notify: true, stay_open: true, start_with_windows: false }), choose: () => null,
+    look: () => 'windows', choose_look: () => null, open_project: () => null,
     version: () => ({ version: '1.0.1', guide: true }), open_guide: () => null,
     visible_task: (id) => id === null ? null : ({ version: '1/2', settled: true, checked: id === 4 || id === 3, checking: null }),
     tasks: () => list, count: () => null,

@@ -1,11 +1,11 @@
 """Draws the icons in docs/assets from raven.svg. None of them has anything behind the raven.
 
-    python packaging/make_icon.py
-
-- raven.ico is the program's own, for the taskbar, the Start menu and folders. Windows can't
-  change it with the theme, so it is white with a thin dark edge. The edge can't be seen on
-  a dark taskbar, and keeps the raven visible on a light one.
+- raven.ico is the program's own: white with a thin dark edge. On a dark taskbar only the
+  raven is seen, and on a light one the edge shows its shape. A pinned program has one icon
+  for both, so it can't be two pictures.
 - raven-white.ico and raven-black.ico are for the places where the app picks one itself.
+
+    python packaging/make_icon.py
 
 Needs nothing but Python. It reads only the few path commands that the logo uses.
 """
@@ -16,13 +16,13 @@ import zlib
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent.parent / "docs" / "assets"
-SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
+SIZES = (16, 24, 32, 48, 64, 256)
 BOX = 512  # the logo's own size
-FINE = 6  # points per pixel, in each direction
-EDGE = 18  # how thick the line around the raven is, in the logo's own size
-BLACK, WHITE = 0x11, 0xF5  # as in the two logos
+FINE = 12  # lines per row of pixels
+WHITE, DARK = 255, 19
 
 Point = tuple[float, float]
+Span = tuple[float, float]
 
 
 def outlines(path: str) -> list[list[Point]]:
@@ -68,53 +68,57 @@ def crossings(shapes: list[list[Point]], y: float) -> list[float]:
     return sorted(found)
 
 
-def mask(shapes: list[list[Point]], points: int) -> list[int]:
-    """The raven on a square of points x points, one number for each row and one bit for
-    each point. It is made as large as fits, with room for the edge."""
+def near(shapes: list[list[Point]], y: float, reach: float) -> list[Span]:
+    """Where a line at `y` comes closer to an outline than `reach`."""
+    spans = []
+    for shape in shapes:
+        for (x0, y0), (x1, y1) in zip(shape, shape[1:] + shape[:1]):
+            steps = 1 + int(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5 / 2)
+            for step in range(steps):
+                off = y - y0 - (y1 - y0) * step / steps
+                if abs(off) < reach:
+                    x, half = x0 + (x1 - x0) * step / steps, (reach**2 - off**2) ** 0.5
+                    spans.append((x - half, x + half))
+    return spans
+
+
+def fill(row: list[float], spans: list[Span]) -> None:
+    """Add how much of each pixel the spans cover. Where they overlap counts once."""
+    done = 0.0
+    for start, end in sorted(spans):
+        start, end = max(start, done), min(end, len(row))
+        for column in range(int(start), min(int(end) + 1, len(row))):
+            row[column] += max(0.0, min(end, column + 1) - max(start, column)) / FINE
+        done = max(done, end)
+
+
+def draw(shapes: list[list[Point]], size: int, shade: int, has_edge: bool) -> bytes:
+    """One picture as PNG, with the raven in one shade of grey."""
+    edge = max(0.9, size / 36)  # in pixels
     xs, ys = zip(*(point for shape in shapes for point in shape))
-    room = BOX - 2 * EDGE
-    scale = room / max(max(xs) - min(xs), max(ys) - min(ys))
-    left = (BOX - scale * (min(xs) + max(xs))) / 2
-    top = (BOX - scale * (min(ys) + max(ys))) / 2
+    scale = (size - 2 * edge) / (max(xs) - min(xs))
+    left = size / 2 - scale * (min(xs) + max(xs)) / 2
+    top = size / 2 - scale * (min(ys) + max(ys)) / 2
+    shapes = [[(left + x * scale, top + y * scale) for x, y in shape] for shape in shapes]
     rows = []
-    for row in range(points):
-        across = crossings(shapes, ((row + 0.5) * BOX / points - top) / scale)
-        bits = 0
-        for start, end in zip(across[::2], across[1::2]):
-            first, last = (round((x * scale + left) * points / BOX) for x in (start, end))
-            bits |= (1 << last) - (1 << first)
-        rows.append(bits)
-    return rows
-
-
-def widen(rows: list[int], by: int) -> list[int]:
-    """The same picture with everything `by` points thicker on all sides."""
-    whole = (1 << len(rows)) - 1
-    wide = [0] * len(rows)
-    for down in range(-by, by + 1):
-        across = int((by * by - down * down) ** 0.5)
-        for row, bits in enumerate(rows):
-            if bits and 0 <= row + down < len(rows):
-                for step in range(across + 1):
-                    wide[row + down] |= (bits << step | bits >> step) & whole
-    return wide
-
-
-def draw(shapes: list[list[Point]], size: int, grey: int, edge: int | None) -> bytes:
-    """One picture as PNG: the raven in one shade of grey, with nothing behind it, and a
-    thin line in the shade `edge` around it if that isn't None."""
-    raven = mask(shapes, size * FINE)
-    whole = raven if edge is None else widen(raven, round(EDGE * size * FINE / BOX))
-    one = (1 << FINE) - 1
-    rows = []
-    for row in range(0, size * FINE, FINE):
+    for row in range(size):
+        raven, both = [0.0] * size, [0.0] * size
+        for part in range(FINE):
+            y = row + (part + 0.5) / FINE
+            across = crossings(shapes, y)
+            fill(raven, list(zip(across[::2], across[1::2])))
+            if not has_edge:
+                continue
+            # The eye is filled too, so that it is dark on every background.
+            spans = near(shapes, y, edge)
+            for shape in shapes:
+                across = crossings([shape], y)
+                spans += zip(across[::2], across[1::2])
+            fill(both, spans)
         line = bytearray([0])
-        for column in range(0, size * FINE, FINE):
-            inside = sum((bits >> column & one).bit_count() for bits in raven[row : row + FINE])
-            covered = sum((bits >> column & one).bit_count() for bits in whole[row : row + FINE])
-            around = covered - inside
-            shade = round((grey * inside + (edge or 0) * around) / covered) if covered else 0
-            line += bytes([shade, shade, shade, round(255 * covered / FINE**2)])
+        for inside, all_of_it in zip(raven, both if has_edge else raven):
+            grey = round(DARK + (shade - DARK) * min(1, inside / all_of_it)) if all_of_it else DARK
+            line += bytes([grey, grey, grey, round(255 * min(1, all_of_it))])
         rows.append(bytes(line))
     head = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     parts = ((b"IHDR", head), (b"IDAT", zlib.compress(b"".join(rows), 9)), (b"IEND", b""))
@@ -124,9 +128,9 @@ def draw(shapes: list[list[Point]], size: int, grey: int, edge: int | None) -> b
     )
 
 
-def icon(shapes: list[list[Point]], grey: int, edge: int | None = None) -> bytes:
+def icon(shapes: list[list[Point]], shade: int, has_edge: bool = False) -> bytes:
     """All sizes in one icon file."""
-    pictures = [draw(shapes, size, grey, edge) for size in SIZES]
+    pictures = [draw(shapes, size, shade, has_edge) for size in SIZES]
     place = 6 + 16 * len(SIZES)
     head = struct.pack("<HHH", 0, 1, len(SIZES))
     for size, picture in zip(SIZES, pictures):
@@ -140,9 +144,9 @@ def main() -> None:
     found = re.search(r' d="([^"]+)"', svg)
     assert found
     shapes = outlines(found[1])
-    (ASSETS / "raven.ico").write_bytes(icon(shapes, WHITE, edge=BLACK))
+    (ASSETS / "raven.ico").write_bytes(icon(shapes, WHITE, has_edge=True))
     (ASSETS / "raven-white.ico").write_bytes(icon(shapes, WHITE))
-    (ASSETS / "raven-black.ico").write_bytes(icon(shapes, BLACK))
+    (ASSETS / "raven-black.ico").write_bytes(icon(shapes, DARK))
 
 
 if __name__ == "__main__":

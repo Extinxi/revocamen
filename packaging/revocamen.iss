@@ -24,10 +24,10 @@ OutputBaseFilename=Revocamen-{#Version}-setup
 SetupIconFile=..\docs\assets\raven.ico
 UninstallDisplayIcon={app}\Revocamen.exe
 WizardStyle=modern
+; Makes Windows look at the icon again, or a pinned one keeps the old picture after an update.
+ChangesAssociations=yes
 Compression=lzma2
 SolidCompression=yes
-; Makes Windows read the icons again, or the taskbar keeps showing the one from before.
-ChangesAssociations=yes
 
 [Tasks]
 Name: desktopicon; Description: "Make a shortcut on the desktop"; Flags: unchecked

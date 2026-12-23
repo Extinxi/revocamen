@@ -153,7 +153,12 @@ class Running:
         return True
 
     def found(self, task_id: int, not_asked: int, unsure: int) -> None:
-        """Tell the person what they should look at."""
+        """Tell the person what they should look at, unless they turned that off."""
+        try:
+            if not self._bridge._choice("notify"):
+                return
+        except sqlite3.Error:
+            pass  # better a notification too many than a deletion that nobody hears of
         title, text = found_words(not_asked, unsure)
         self._screen.notify(title, text, lambda: self.open(task_id))
 

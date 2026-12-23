@@ -24,10 +24,10 @@ ASSETS = ROOT / "docs" / "assets"
 STYLE = """
 :root {
   color-scheme: light dark;
-  --paper: #ffffff; --ink: #131313; --soft: #5b5b5b; --line: #dcdcdc; --raised: #fafafa;
+  --paper: #ffffff; --ink: #131313; --soft: #5f5f5f; --line: #e6e6e4; --raised: #f5f5f4;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --paper: #161616; --ink: #f1f1f1; --soft: #a9a9a9; --line: #333333; --raised: #1d1d1d; }
+  :root { --paper: #1b1b1b; --ink: #f1f1f1; --soft: #a6a6a6; --line: #2e2e2e; --raised: #111111; }
 }
 * { box-sizing: border-box; }
 body {
@@ -44,7 +44,7 @@ li { margin: 6px 0; }
 a { color: inherit; text-underline-offset: 3px; }
 code {
   font: 14px "Cascadia Mono", Consolas, monospace; background: var(--raised);
-  border: 1px solid var(--line); border-radius: 4px; padding: 1px 5px; overflow-wrap: anywhere;
+  border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; overflow-wrap: anywhere;
 }
 table { width: 100%; border-collapse: collapse; margin: 12px 0; }
 th, td { text-align: left; vertical-align: top; padding: 10px 12px 10px 0; border-bottom: 1px solid var(--line); }

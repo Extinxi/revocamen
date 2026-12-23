@@ -2,12 +2,18 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: A new look before going public
+
+- The owner asked for a review of the whole window before the release: looks, grouping, texts and settings.
+- Kept: black and white, and one colour each for "not asked for" and "unsure". New: cards with rounded edges, tasks by day, filters with counts instead of a separate overview, and settings in five parts. Explanations that only matter once are folded away or moved to the guide.
+- Added only what people would look for: light or dark, notifications on or off, and a link to the project page. The page is opened in the browser, so the app itself still loads nothing from the internet.
+- The icon lost its white tile. A pinned program has one icon for light and dark taskbars, so the white raven has a thin dark edge: it can't be seen on a dark taskbar, and gives the raven its shape on a light one. The icons of the window and by the clock can change, so they are plain white or plain black, and follow Windows' theme.
+
 ## 2026-12-23: Going public
 
 - License: the owner wants people to use it for free, but not to sell it, repackage it or upload it as their own. MIT and other open source licenses allow all of that, so Revocamen has a license of its own, like VESTIGIUM. That makes it source-available, not open source.
 - The name was looked up on the web, GitHub, PyPI and npm. Nothing else is called Revocamen. That isn't a full trademark search.
 - The whole history was searched for private paths, names, keys and real files. Only invented keys in tests turned up.
-- **The icon lost its white box.** The owner saw it on a dark taskbar and wanted only the raven. An app can change the icons of its window and by the clock, so those follow Windows' theme. A pinned icon comes from the program file and can't change, so that one is white with a thin dark edge, which shows on both.
 - The installer holds other people's libraries, and most of their licenses ask for the text to go along. Version 1.0.0 lacked it. The build now collects the texts, and stops if one is missing. Looking through the installed folder showed two more gaps: the libraries inside Python, such as OpenSSL, had no texts, and a piece of setuptools came along for no reason.
 
 ## 2026-12-23: Version 1.0

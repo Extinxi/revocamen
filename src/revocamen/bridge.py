@@ -17,6 +17,7 @@ import re
 import sqlite3
 import threading
 import time
+import webbrowser
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,13 +25,13 @@ from typing import Any
 from uuid import uuid4
 
 from revocamen import __version__, claude_code, startup, storage
-from revocamen.changes import Change, ChangeSet, path_key
+from revocamen.changes import Change, ChangeSet, folders_above, path_key
 from revocamen.check import LOST, NO_ANSWER, NO_MODEL, Finding, Model, Progress, check
 from revocamen.describe import EMPTIED, Description, describe
 from revocamen.jobs import Busy, Job, Jobs
 from revocamen.memory import Memory
 from revocamen.restore import Plan, Step, apply, bring_back, plan
-from revocamen.scan import plain_path
+from revocamen.scan import long_path, plain_path, real_path
 from revocamen.tasks import AT_END, UNFINISHED, Folder, Task, Tasks
 from revocamen.vault import Vault, VaultError
 
@@ -40,7 +41,9 @@ MOST_FACTS = 40  # changes described in one call
 DEFAULT_LIMIT = 500 * 1024 * 1024  # larger files are left out unless the person says so
 
 # What the person can choose, and what counts until they do. Kept in `memory`.
-CHOICES = {"check_by_itself": True, "stay_open": True}
+CHOICES = {"check_by_itself": True, "notify": True, "stay_open": True}
+LOOKS = ("windows", "light", "dark")  # the first follows what Windows is set to
+PROJECT = "https://github.com/Extinxi/revocamen"
 WITH_WINDOWS = "start_with_windows"  # a choice too, but Windows itself keeps it
 
 GUIDE = Path(__file__).with_name("guide.html")  # only there in the installed program
@@ -186,7 +189,7 @@ class Bridge:
             "suggested": [
                 {"pick": self._remember_pick(path), "path": str(path)}
                 for path in self._suggested
-                if path.is_dir() and not _is_protected(path, folders)
+                if path.is_dir() and not _overlaps(path, folders)
             ],
             "claude": self._claude(),
             "welcome_done": bool(self._memory.choice("welcome_done", False)),
@@ -222,6 +225,19 @@ class Bridge:
             startup.turn_off()
 
     @_safe
+    def look(self) -> str:
+        """Whether the window is light, dark or follows Windows."""
+        look = self._memory.choice("look")
+        return look if look in LOOKS else LOOKS[0]
+
+    @_safe
+    def choose_look(self, look: str) -> None:
+        """Keep one of LOOKS. The page shows it by itself."""
+        if _text(look) not in LOOKS:
+            raise _Refused(WRONG_INPUT)
+        self._memory.choose("look", look)
+
+    @_safe
     def version(self) -> dict[str, Any]:
         """The version, and whether there is a guide to open."""
         return {"version": __version__, "guide": GUIDE.is_file()}
@@ -232,6 +248,11 @@ class Bridge:
         if not GUIDE.is_file():
             raise _Refused("The guide isn't here. Only the installed program has it.")
         os.startfile(GUIDE)
+
+    @_safe
+    def open_project(self) -> None:
+        """Open the project's page in the person's browser. The app itself stays offline."""
+        webbrowser.open(PROJECT)
 
     @_safe
     def visible_task(self, task_id: int | None) -> dict[str, Any] | None:
@@ -885,9 +906,18 @@ def _folder_id(path: Path) -> str:
     return hashlib.sha256(os.fsencode(path_key(str(path)))).hexdigest()[:16]
 
 
-def _is_protected(path: Path, folders: Sequence[Folder]) -> bool:
-    key = path_key(str(path))
-    return any(path_key(str(folder.path)) == key for folder in folders)
+def _overlaps(path: Path, folders: Sequence[Folder]) -> bool:
+    """Whether a folder is protected already, or can't be because it lies in or around one
+    that is. `Tasks.protect` has the last word: this only decides what is offered."""
+    try:
+        key = path_key(long_path(plain_path(real_path(path))))
+    except OSError:
+        return True
+    theirs = [path_key(long_path(folder.path)) for folder in folders]
+    return any(
+        key == other or key in folders_above(other) or other in folders_above(key)
+        for other in theirs
+    )
 
 
 def _inner_path(name: Any) -> str:

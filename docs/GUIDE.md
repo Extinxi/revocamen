@@ -13,11 +13,12 @@ Revocamen saves your folders before and after an AI works in them. You see what 
 1. **Choose folders.** Pick the folders an AI works in, and others you'd hate to lose. The first copy of a large folder can take some minutes. Files over 500 MB aren't saved.
 2. **Connect Claude Code**, if you use it. Revocamen adds a few lines to its settings and keeps a copy of the old file beside it. Start a new Claude Code session afterwards. From then on every request is saved as a task, even when Revocamen is closed.
 3. **Local model.** With [Ollama](https://ollama.com) and the model `qwen3.5:4b`, Revocamen can say which changes you asked for. Without it, you still see every change and can undo it.
-4. **In the background.** Three switches, which you can change later in **Settings**. See below.
+4. **In the background.** Four switches, which you can change later in **Settings → General**. See below.
 
 ## In the background
 
-- **Check new tasks by itself.** When a task ends, the local model looks at its changes, one task at a time. You get a notification if something wasn't asked for, or if a file was deleted or emptied and the check is unsure about it. Other doubts are only shown on the page of the task. It never names a file or a request, because others may see your screen. Tasks from before Revocamen was started aren't checked by themselves.
+- **Check new tasks by itself.** When a task ends, the local model looks at its changes, one task at a time. Tasks from before Revocamen was started aren't checked by themselves.
+- **Show notifications.** You get one if something wasn't asked for, or if a file was deleted or emptied and the check is unsure about it. Other doubts are only shown on the page of the task. It never names a file or a request, because others may see your screen.
 - **Keep running when I close the window.** The raven by the clock stays. Click it to open the window, or right-click and choose **Quit** to end Revocamen.
 - **Start with Windows.** Off until you turn it on. Revocamen then starts without a window when you sign in.
 
@@ -31,9 +32,9 @@ Your tasks are saved even when Revocamen isn't running. If the model isn't ready
 
 ## Look at a task and undo
 
-1. Open a task. If it isn't checked yet, **Check what I asked for** starts the local model. It takes about half a minute, and longer for many changes.
+1. Open a task. **To look at** above the list shows only those with something to see. If it isn't checked yet, **Check what I asked for** starts the local model. It takes about half a minute, and longer for many changes.
 2. Changes that need your eyes come first. **Show what changed** shows the old and new text.
-3. Tick what you want back, and press **Undo the ones I ticked**.
+3. Tick what you want back (**Tick all or none** takes a whole group), and press **Undo the ones I ticked**.
 4. Read the plan. Nothing has happened yet. If you changed a file after the task, Revocamen asks before it replaces it.
 5. Press the undo button. Your files are saved once more first, so **Undo this undo** brings back what was there.
 
@@ -64,14 +65,14 @@ The local model makes mistakes. Read the list before you undo, and also when eve
 
 | What you see | What to do |
 | --- | --- |
-| A request is missing | If it changed nothing, that is normal. Otherwise, check that Claude Code is connected, then start a new Claude Code session. |
-| Revocamen doesn't start with Windows | Turn it on in **Settings**, and look in Windows' own settings under Apps, Startup. |
+| A request is missing | If it changed nothing, that is normal. Otherwise, check in **Settings → AI tools** that Claude Code is connected, then start a new Claude Code session. |
+| Revocamen doesn't start with Windows | Turn it on in **Settings → General**, and look in Windows' own settings under Apps, Startup. |
 | It no longer checks new tasks | It must be running. If you started to uninstall it and changed your mind, open it again. |
-| No notification came | Windows holds them back in Do not disturb. The task still says what was found. |
+| No notification came | Look at **Show notifications** in **Settings → General**. Windows also holds them back in Do not disturb. The task still says what was found. |
 | A task says a folder could not be saved | Changes there are unknown. Claude Code itself was not stopped. |
-| "This folder is gone" | Press **Bring it back**. |
+| "This folder is gone" | Press **Bring it back** in **Settings → Folders**. |
 | A file could not be undone | Close the program that has it open, and undo again. |
-| The model isn't ready | Start Ollama, then press **Look again**. |
+| The model isn't ready | Start Ollama, then press **Look again** in **Settings → AI tools**. |
 
 `%LOCALAPPDATA%\Revocamen\hook.log` says when the part inside Claude Code failed. It holds no file names.
 
