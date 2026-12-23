@@ -1,5 +1,7 @@
 # Contributing
 
+Bug reports, ideas and code are welcome. For anything larger than a small fix, open an issue first, so that nobody works in vain. By sending code you allow the author to use it in Revocamen under its [license](LICENSE.md). You may change your own copy and fork it on GitHub, but not publish it elsewhere. Please follow the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Set up
 
 You need Windows 10 or 11 for the full test suite, and Python 3.13 or newer. Tests that need Windows are skipped on other systems.

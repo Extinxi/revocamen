@@ -1,0 +1,8 @@
+The package doesn't come with a license file. Its description says "MIT License", and its
+source says:
+
+    Proxy. Extracted from Werkzeug
+    :copyright: (c) 2013 by Armin Ronacher (adapted by Jonathan Tushman 2014).
+    :license: BSD
+
+https://github.com/jtushman/proxy_tools

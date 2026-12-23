@@ -17,5 +17,3 @@ Each one is done when its check passes on Windows, not when the code is written.
 - **OneDrive syncing and online-only files**, tested on a PC that uses them.
 
 Still to do by hand: someone who hasn't seen the app undoes a task without help (5), a person clicks through the installer (6), and other tools' own undo runs on the accidents (7).
-
-Going public needs the owner's yes, a trademark check on the name and a chosen license.

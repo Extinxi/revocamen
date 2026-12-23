@@ -13,7 +13,7 @@ Code in `vault`, `scan` and `restore` gets a line-by-line review, because a mist
 - Destructive tests only touch a temp folder the test created, and check the resolved path first. A cleanup that followed a junction has deleted real files in the wild.
 - Never put real user files, request texts or vault contents in the repository or in logs.
 - Hidden test cases in `evals/holdout/` are for scoring only. Don't read them while tuning the checker, or the score stops meaning anything.
-- The repository is private. Publishing, paid services and new model downloads need the owner's yes.
+- The repository is public, so everything pushed can be read by anybody. New releases, paid services and new model downloads need the owner's yes.
 
 ## Style
 

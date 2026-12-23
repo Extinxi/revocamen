@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, SPECPATH)
 from make_guide import make
+from make_licenses import make as make_licenses
 
 ROOT = Path(SPECPATH).parent
 SOURCE = ROOT / "src"
@@ -14,6 +15,7 @@ DATA = [
     (str(SOURCE / "revocamen" / "prompts"), "revocamen/prompts"),
     (str(ROOT / "docs" / "assets" / "raven.ico"), "revocamen"),  # for the icon by the clock
     (str(make()), "revocamen"),  # guide.html
+    (str(make_licenses()), "."),  # licenses.txt
 ]
 ICON = str(ROOT / "docs" / "assets" / "raven.ico")
 

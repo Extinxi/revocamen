@@ -1,9 +1,18 @@
 [project]
 name = "revocamen"
-version = "1.0.0"
+version = "1.0.1"
 description = "Checks whether an AI agent did what you asked, and puts files back when it did not."
+readme = "README.md"
+license = "LicenseRef-Revocamen-Personal-Use-1.0"
+license-files = ["LICENSE.md"]
+classifiers = ["Private :: Do Not Upload"]
+authors = [{ name = "Extinxi" }]
 requires-python = ">=3.13"
 dependencies = ["pywebview>=6.2; sys_platform == 'win32'"]
+
+[project.urls]
+Homepage = "https://github.com/Extinxi/revocamen"
+Changelog = "https://github.com/Extinxi/revocamen/blob/main/CHANGELOG.md"
 
 [project.gui-scripts]
 revocamen = "revocamen.app:start"

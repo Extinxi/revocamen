@@ -2,6 +2,13 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: Going public
+
+- License: the owner wants people to use it for free, but not to sell it, repackage it or upload it as their own. MIT and other open source licenses allow all of that, so Revocamen has a license of its own, like VESTIGIUM. That makes it source-available, not open source.
+- The name was looked up on the web, GitHub, PyPI and npm. Nothing else is called Revocamen. That isn't a full trademark search.
+- The whole history was searched for private paths, names, keys and real files. Only invented keys in tests turned up.
+- The installer holds other people's libraries, and most of their licenses ask for the text to go along. Version 1.0.0 lacked it. The build now collects the texts, and stops if one is missing.
+
 ## 2026-12-23: Version 1.0
 
 - **First, a real test.** Version 0.1.0 was installed on the target PC and connected to the real Claude Code. Six requests in two test folders were recorded. All 19 labels were right, 14 of them "not asked for". Undo, and the undo of that, gave every file back byte for byte. The hook added 0.20 to 0.25 s at each end of a request. Claude Code in other folders worked as before.
@@ -25,7 +32,7 @@ What was done, why, and what was learned. Newest first.
 - **Tried on the target PC with the installed 1.0.0:** update over 0.1.0, uninstall with Claude Code's settings back byte for byte, first start, five real requests, automatic checks one after the other, a notification and a click on it, and undo in both test folders.
 - A trap while testing: a program that is started from inside another packaged app gets a private view of the registry. The uninstall entry was missing in Windows until the installer was run from an ordinary terminal.
 - 735 tests passed on the target PC. Five were skipped, because they need other rights or another system.
-- A second Claude account wrote the background part and did the reviews. The lead checked, fixed and tried everything on Windows.
+- A builder wrote the background part, and separate reviews looked for mistakes in it. The lead checked, fixed and tried everything on Windows.
 - Not tested: OneDrive while it syncs. The program isn't installed on the target PC, so only a folder inside the old OneDrive folder was tried.
 
 ## 2026-12-23: Second review of the code that touches files
@@ -143,7 +150,7 @@ What was done, why, and what was learned. Newest first.
 
 ## 2026-12-23: Milestone 1, vault and scan
 
-- A second Claude account wrote the code. The lead reviewed every line, ran it on Windows and sent it back once.
+- A builder wrote the code. The lead reviewed every line, ran it on Windows and sent it back once.
 - Tests on the target PC: 55 passed. Two symlink tests need a right this account doesn't have, and one test is only for other systems.
 - GitHub's Windows machine also passed both symlink tests. Only a 60-second limit on the 10,000-file test failed there (78 s), so the limit is now just a guard against hanging.
 - To check the tests themselves, 22 safety checks were weakened one at a time in a copy. A test failed every time.

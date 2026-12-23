@@ -9,6 +9,17 @@
 <p align="center"><b>Call your files back.</b><br>
 Checks whether an AI did what you asked, and puts your files back when it didn't.</p>
 
+<p align="center">
+  <a href="https://github.com/Extinxi/revocamen/actions/workflows/tests.yml"><img src="https://github.com/Extinxi/revocamen/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://github.com/Extinxi/revocamen/actions/workflows/package.yml"><img src="https://github.com/Extinxi/revocamen/actions/workflows/package.yml/badge.svg?branch=main" alt="Installer"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/Extinxi/revocamen/releases/latest"><b>Download for Windows</b></a> ·
+  <a href="docs/GUIDE.md">Guide</a> ·
+  <a href="docs/DESIGN.md">How it's built</a>
+</p>
+
 ---
 
 > **Version 1.0.** Tried with the real Claude Code on one Windows 11 PC, with test files. Keep a separate backup of anything you can't lose. [What it can't do](#what-it-cant-do) is below.
@@ -22,6 +33,15 @@ Revocamen is a Windows app that runs beside any AI tool that can change your fil
 A model on your own PC does the checking, so your files stay with you. It works by itself in the background and tells you when something wasn't asked for.
 
 With Claude Code, tasks are recorded by themselves. With any other AI tool, you paste your request first.
+
+## Install
+
+1. Download `Revocamen-…-setup.exe` from the [latest release](https://github.com/Extinxi/revocamen/releases/latest) and run it. It needs Windows 10 or 11, but no administrator.
+2. Windows may warn about an unknown publisher, because the installer isn't signed. The release page has its SHA-256, so you can check that you got the right file.
+3. Choose the folders to protect, and connect Claude Code if you use it.
+4. For the checking, install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b`, a download of about 3 GB. Without it you still see every change and can undo it.
+
+The [guide](docs/GUIDE.md) explains the rest, also how to remove it.
 
 ## The problems it solves
 
@@ -78,7 +98,7 @@ The first two sets were also used to improve the checker, so expect somewhat wor
 - Tell your own changes from the AI's, if you work in the same folder at the same time.
 - Always be right. The local model makes mistakes, so look at the list yourself too.
 
-Not tested: OneDrive while it syncs, files that are only online, network folders, a full disk, and other local models.
+Not tested: Windows 10, OneDrive while it syncs, files that are only online, network folders, a full disk, and other local models.
 
 ## Find your way around
 
@@ -88,6 +108,7 @@ Not tested: OneDrive while it syncs, files that are only online, network folders
 | [Design](docs/DESIGN.md) | How the parts fit together, and why they are built this way |
 | [Milestones](docs/MILESTONES.md) | What works, what's next and how each step is tested |
 | [Build log](docs/BUILD_LOG.md) | How the project was made, decision by decision |
+| [Security](SECURITY.md) | What is saved, who can read it, and how to report a problem |
 | [Contributing](CONTRIBUTING.md) | How to run it, test it and change it |
 | `src/revocamen/` | The code, one job per module |
 | `tests/` | Tests that also show how each module is used |
@@ -118,3 +139,9 @@ iscc packaging/revocamen.iss
 ## The name
 
 *Revocamen* is Latin for "a calling back". In Ovid's *Metamorphoses* a crow warns a raven to turn back, and the raven flies on into trouble.
+
+## License
+
+Revocamen is source-available, not open source. You can read all the code, use the app for free and change it for yourself. You may **not** upload or repackage it elsewhere, sell it, or present it as your own work. Forking on GitHub is allowed. It comes without any warranty. The full terms are in [LICENSE.md](LICENSE.md).
+
+[Credits](CREDITS.md) lists the ideas and libraries behind it.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1
+
+The first public version. The app works as in 1.0.0.
+
+- A license: free to use and change for yourself, not to be sold or uploaded elsewhere. The licenses of all included libraries are in the installed folder.
+- Code of conduct, and templates for issues and pull requests.
+
 ## 1.0.0
 
 New since the first version:

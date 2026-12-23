@@ -32,6 +32,7 @@ $running = StartHidden
 Check 'installs over a running one' ((Run $setup "$quiet /CURRENTUSER") -eq 0)
 Check 'that one was asked to end' $running.HasExited
 Check 'the programs are there' ((Test-Path "$app\Revocamen.exe") -and (Test-Path "$app\revocamen-hook.exe"))
+Check 'the licenses are there' (Test-Path "$app\_internal\licenses.txt")
 Check 'it has a place in the Start menu' (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Revocamen.lnk")
 
 $code = Run "$app\Revocamen.exe" "--self-test $env:RUNNER_TEMP\report.txt"

@@ -25,7 +25,7 @@
     overview: () => ({ folders: welcome ? [] : [folder], suggested: welcome ? [{ pick: 'd', path: 'C:\\Users\\Kim\\Documents' }, { pick: 'e', path: 'C:\\Users\\Kim\\Desktop' }] : [], claude: { connected: !welcome, problem: '' }, welcome_done: !welcome, running: [] }),
     model_ready: () => true, finish_welcome: () => null, pick: () => null,
     choices: () => ({ check_by_itself: true, stay_open: true, start_with_windows: false }), choose: () => null,
-    version: () => ({ version: '1.0.0', guide: true }), open_guide: () => null,
+    version: () => ({ version: '1.0.1', guide: true }), open_guide: () => null,
     visible_task: (id) => id === null ? null : ({ version: '1/2', settled: true, checked: id === 4 || id === 3, checking: null }),
     tasks: () => list, count: () => null,
     claude_preview: () => ({ file: 'C:\\Users\\Kim\\.claude\\settings.json', command: ['Revocamen.exe', 'hook'] }),
