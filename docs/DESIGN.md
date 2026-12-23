@@ -33,7 +33,11 @@ protected folders ──────scan──────▶ vault ────
 | `check` | Rules first, then the local model. Gives each change a label and a short reason. |
 | `restore` | Makes a plan, saves the current state, applies the plan and verifies hashes. |
 | `describe` | Turns a change into short facts for the model and the person. |
-| `bridge` | The only functions the app window can call. |
+| `bridge` | The only functions the app window can call. The page sends ids, never paths. |
+| `jobs` | Runs slow work in the background, one job of each kind at a time. |
+| `memory` | The checker's answers, earlier undos and a few choices. Losing it loses no file. |
+| `storage` | Shows how much room the copies take, and removes old ones when the person asks. |
+| `app` | Opens the window, once. |
 | `ui` | Timeline, task page, compare view, restore, settings. |
 
 ## Decisions
@@ -43,6 +47,8 @@ protected folders ──────scan──────▶ vault ────
 - **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later. The vault refuses a folder that holds other files, because making it private would change who can open them.
 - **No admin rights in the first version.**
 - **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Goose is next: its hooks pass the request, tool, path and command in much the same way, and it runs local models. Whether they work on Windows still needs a test.
+- **Old copies are never removed by themselves.** The person picks an age and sees what would go. The last 24 hours, the two newest copies of each folder, open tasks and restores from the last 30 days always stay.
+- **Clean-up waits until no restore or snapshot runs in any program**, and works in short steps so that a hook doesn't wait long.
 - **No folder watcher for now.** Snapshots at the start and end of a task show every change. A watcher could only show them sooner, and it can drop events.
 - **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
 - **The model sets the labels, and the rules guard it.** On 20 cases it had never seen, no unasked change got past it as fine, and 4 of its 27 flags were false. See the [build log](BUILD_LOG.md).

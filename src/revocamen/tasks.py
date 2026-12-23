@@ -400,15 +400,27 @@ class Tasks:
                 found[path] = ChangeSet([], {"": str(error)})
         return found
 
+    def snapshots_in_use(self, since_ns: int) -> set[int]:
+        """Return the snapshots of every task that hasn't ended, or whose changes run past
+        `since_ns`. Clean-up must leave them."""
+        with self._transaction() as db:
+            rows = db.execute(
+                "SELECT snapshot_id FROM sides JOIN tasks ON tasks.id = sides.task_id "
+                "WHERE snapshot_id IS NOT NULL "
+                "AND (ended_ns IS NULL OR until_ns >= ? OR active_ns >= ?)",
+                (since_ns, since_ns),
+            )
+            return {snapshot_id for (snapshot_id,) in rows}
+
     # The last public method on purpose: below it, "list" in a type means this method.
-    def list(self, limit: int = 100) -> list[Task]:
-        """Return the newest tasks, newest first."""
+    def list(self, limit: int = 100, only: int | None = None) -> list[Task]:
+        """Return the newest tasks, newest first, or just the task `only` if it exists."""
         with self._transaction() as db:
             _close_forgotten(db, time.time_ns())
             rows = db.execute(
                 "SELECT id, tool, started_ns, ended_ns, state, until_ns FROM tasks "
-                "ORDER BY id DESC LIMIT ?",
-                (limit,),
+                "WHERE ? IS NULL OR id = ? ORDER BY id DESC LIMIT ?",
+                (only, only, limit),
             ).fetchall()
             return [
                 Task(

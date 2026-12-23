@@ -1,0 +1,728 @@
+"""The only functions that the app window can call.
+
+It must never act on a path that came from the page, show a folder that couldn't be
+compared as one without changes, or let an error through. Every public method returns
+plain JSON: {"ok": true, "data": ...} or {"ok": false, "message": "..."}.
+
+The page names things by id. Ids of tasks and restores come from the lists. A change is
+"folder:number" and is only valid together with the `version` of its task, which names
+the snapshots it was worked out from. A plan gets a token, and only what is in a plan
+that Python made can be carried out.
+"""
+
+import functools
+import hashlib
+import os
+import sqlite3
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from revocamen import claude_code, storage
+from revocamen.changes import Change, ChangeSet, path_key
+from revocamen.check import NO_MODEL, Finding, Model, Progress, check
+from revocamen.describe import EMPTIED, Description, describe
+from revocamen.jobs import Busy, Job, Jobs
+from revocamen.memory import Memory
+from revocamen.restore import Plan, Step, apply, bring_back, plan
+from revocamen.scan import plain_path
+from revocamen.tasks import Folder, Task, Tasks
+from revocamen.vault import Vault, VaultError
+
+MOST_TASKS = 200
+MOST_REQUEST = 200_000  # characters of a pasted request
+MOST_FACTS = 40  # changes described in one call
+DEFAULT_LIMIT = 500 * 1024 * 1024  # larger files are left out unless the person says so
+
+OLD_PAGE = "This task has changed since the page was opened. Open it again."
+NOT_FOUND = "That isn't here any more. Open the page again."
+WRONG_INPUT = "The window sent something that can't be used."
+STILL_RUNNING = "This task has not ended yet, so it can't be undone."
+YOUR_OWN_FILES = (
+    "Files that you made or changed yourself while the task ran look like the task's own. "
+    "Check the list before you undo."
+)
+
+
+class _Refused(Exception):
+    """The page asked for something that can't be done. The message is safe to show."""
+
+
+@dataclass(frozen=True)
+class _Folder:
+    """What a task did in one folder."""
+
+    path: Path
+    before: int | None
+    after: int | None
+    found: ChangeSet
+
+
+@dataclass(frozen=True)
+class _Opened:
+    task: Task
+    version: str
+    folders: list[_Folder]
+
+    def changes(self) -> list[tuple[str, _Folder, Change]]:
+        return [
+            (f"{n}:{m}", folder, change)
+            for n, folder in enumerate(self.folders)
+            for m, change in enumerate(folder.found.changes)
+        ]
+
+
+@dataclass(frozen=True)
+class _Undo:
+    """A plan that was shown to the person: one per folder, and where it came from."""
+
+    task_id: int | None
+    plans: list[Plan]
+
+    def steps(self) -> list[tuple[str, int, Step]]:
+        return [
+            (f"{n}:{m}", n, step)
+            for n, one in enumerate(self.plans)
+            for m, step in enumerate(one.steps)
+        ]
+
+
+def _safe(method: Callable[..., Any]) -> Callable[..., dict[str, Any]]:
+    """Turn what a method returns or raises into an answer for the page."""
+
+    @functools.wraps(method)
+    def call(self: "Bridge", *arguments: Any) -> dict[str, Any]:
+        try:
+            return {"ok": True, "data": method(self, *arguments)}
+        except Exception as error:  # noqa: BLE001 - the page must always get an answer
+            return {"ok": False, "message": explain(error)}
+
+    return call
+
+
+def explain(error: Exception) -> str:
+    """Plain words for an error. Nothing from the system is quoted."""
+    if isinstance(error, (_Refused, Busy, VaultError, claude_code.SettingsError)):
+        return str(error)
+    if isinstance(error, sqlite3.Error):
+        return "The app's lists could not be read. Close other copies of Revocamen and try again."
+    if isinstance(error, FileNotFoundError):
+        return "A file or folder that is needed isn't there any more."
+    if isinstance(error, PermissionError):
+        return "You don't have permission, or another program is using a file."
+    if isinstance(error, OSError):
+        return f"The disk or a folder could not be used (error {error.errno})."
+    if isinstance(error, (TypeError, ValueError, KeyError)):
+        return WRONG_INPUT
+    return f"Something went wrong ({type(error).__name__}). Nothing more was done."
+
+
+class Bridge:
+    """pywebview offers every public name here to the page, so all others start with _."""
+
+    def __init__(
+        self,
+        vault: Vault,
+        settings: Path,
+        pick_folder: Callable[[], str | None],
+        suggested: Sequence[Path] = (),
+        model: Callable[[], Model] = Model,
+    ) -> None:
+        """`settings` is Claude Code's settings file. `pick_folder` lets the person choose
+        a folder and returns its path. `suggested` holds folders to offer at first start.
+        `model` makes a new connection to the local model."""
+        self._vault = vault
+        self._tasks = Tasks(vault)
+        self._memory = Memory(vault)
+        self._settings = settings
+        self._pick_folder = pick_folder
+        self._suggested = list(suggested)
+        self._model = model
+        self._jobs = Jobs(explain)
+        self._lock = threading.Lock()
+        self._picked: dict[str, Path] = {}
+        self._undos: dict[str, _Undo] = {}
+        self._clean_ups: dict[str, storage.CleanUp] = {}
+
+    # --- Start and settings
+
+    @_safe
+    def overview(self) -> dict[str, Any]:
+        """What the first page and the settings need. Fast, except for the model."""
+        folders = self._tasks.folders()
+        return {
+            "folders": [self._folder(folder) for folder in folders],
+            "suggested": [
+                {"pick": self._remember_pick(path), "path": str(path)}
+                for path in self._suggested
+                if path.is_dir() and not _is_protected(path, folders)
+            ],
+            "claude": self._claude(),
+            "welcome_done": bool(self._memory.choice("welcome_done", False)),
+            "running": [self._job(job) for job in self._jobs.running()],
+        }
+
+    @_safe
+    def finish_welcome(self) -> None:
+        self._memory.choose("welcome_done", True)
+
+    @_safe
+    def model_ready(self) -> bool:
+        """Whether the local model can be used. Can take some seconds."""
+        return self._model().ready()
+
+    @_safe
+    def pick(self) -> dict[str, str] | None:
+        """Let the person choose a folder in Windows' own window."""
+        chosen = self._pick_folder()
+        if not chosen:
+            return None
+        return {"pick": self._remember_pick(Path(chosen)), "path": chosen}
+
+    @_safe
+    def protect(self, pick: str, leave_out: list[str]) -> int:
+        """Start to protect a folder that was picked. `leave_out` holds paths in it."""
+        path = self._picked.get(_text(pick))
+        if path is None:
+            raise _Refused(NOT_FOUND)
+        excluded = [_inner_path(name) for name in _list(leave_out)]
+
+        def work(job: Job) -> dict[str, Any]:
+            job.step("Making the first copy. This can take some minutes.")
+            return self._folder(self._tasks.protect(path, excluded, DEFAULT_LIMIT))
+
+        return self._jobs.start("protect", "files", work, can_stop=False)
+
+    @_safe
+    def leave_out(self, folder_id: str, names: list[str]) -> int:
+        """Set what is left out of a protected folder, as paths in it, and save it again."""
+        folder = self._find_folder(folder_id)
+        excluded = [_inner_path(name) for name in _list(names)]
+
+        def work(job: Job) -> dict[str, Any]:
+            job.step("Saving the folder with the new choice")
+            return self._folder(
+                self._tasks.protect(folder.path, excluded, folder.max_file_bytes)
+            )
+
+        return self._jobs.start("leave_out", "files", work, can_stop=False)
+
+    @_safe
+    def unprotect(self, folder_id: str) -> None:
+        """Take no more copies of a folder. The copies that exist stay."""
+        self._tasks.unprotect(self._find_folder(folder_id).path)
+
+    @_safe
+    def bring_back(self, folder_id: str) -> int:
+        """Make a protected folder that is gone again, from its newest copy."""
+        folder = self._find_folder(folder_id)
+        if os.path.lexists(folder.path):
+            raise _Refused("That folder is still there.")
+        key = path_key(str(folder.path))
+        copies = [n for n, root, *_ in self._vault.snapshots() if path_key(str(root)) == key]
+        if not copies:
+            raise _Refused("There is no copy of that folder.")
+
+        def work(job: Job) -> dict[str, Any]:
+            job.step("Putting the folder back")
+            report = bring_back(self._vault, copies[-1])
+            return {"files": [_result(folder.path, r) for r in report.results], "undo": None}
+
+        return self._jobs.start("bring_back", "files", work, can_stop=False)
+
+    @_safe
+    def claude_preview(self) -> dict[str, Any]:
+        """What connecting would add, and to which file."""
+        return {
+            "file": str(self._settings),
+            "command": claude_code.hook_command(self._vault.folder),
+        }
+
+    @_safe
+    def connect_claude(self) -> dict[str, Any]:
+        claude_code.add_hooks(self._settings, claude_code.hook_command(self._vault.folder))
+        return self._claude()
+
+    @_safe
+    def disconnect_claude(self) -> dict[str, Any]:
+        claude_code.remove_hooks(self._settings)
+        return self._claude()
+
+    # --- Tasks
+
+    @_safe
+    def tasks(self, limit: int = 50) -> list[dict[str, Any]]:
+        """The newest tasks. `changes` is None until `count` or `task` has found out."""
+        found = []
+        for task in self._tasks.list(max(1, min(_number(limit), MOST_TASKS))):
+            version = _version(self._tasks.snapshots(task.id))
+            answers = self._memory.answers(task.id, version)
+            found.append(
+                self._task(task)
+                | {
+                    "changes": self._memory.count(task.id, version),
+                    "not_asked": _count(answers, "not_asked"),
+                    "unsure": _count(answers, "unsure"),
+                }
+            )
+        return found
+
+    @_safe
+    def count(self, task_id: int) -> int | None:
+        """The number of changes in a task, or None if a folder couldn't be compared."""
+        return self._count_changes(self._open(task_id))
+
+    @_safe
+    def task(self, task_id: int) -> dict[str, Any]:
+        """Everything about a task but the contents of its files."""
+        opened = self._open(task_id)
+        self._count_changes(opened)
+        answers = self._memory.answers(opened.task.id, opened.version)
+        checked = answers is not None
+        if answers is None:
+            light = [_light(change) for _, _, change in opened.changes()]
+            answers = check(_request(opened.task), light, None)
+        changes = [
+            {
+                "id": change_id,
+                "folder": opened.folders.index(folder),
+                "kind": change.kind,
+                "path": change.path,
+                "old_path": change.old_path,
+                "label": finding.label,
+                # Nobody has asked the model yet, so there is nothing to say about it.
+                "reason": finding.reason if checked else finding.reason.replace(NO_MODEL, "").strip(),
+                "source": finding.source,
+                "on_top": finding.on_top,
+            }
+            for (change_id, folder, change), finding in zip(
+                opened.changes(), answers, strict=True
+            )
+        ]
+        return self._task(opened.task) | {
+            "version": opened.version,
+            "checked": checked,
+            "folders": [
+                {
+                    "path": str(folder.path),
+                    "unknown": [
+                        {"path": path, "reason": reason}
+                        for path, reason in folder.found.unknown.items()
+                    ],
+                }
+                for folder in opened.folders
+            ],
+            "changes": changes,
+        }
+
+    @_safe
+    def facts(self, task_id: int, version: str, change_ids: list[str]) -> dict[str, Any]:
+        """What is in some changes: short facts, and lines that were removed and added."""
+        opened = self._open(task_id, version)
+        found: dict[str, Any] = {}
+        for change_id, _, change in _chosen(opened.changes(), change_ids)[:MOST_FACTS]:
+            description = describe(self._vault, change)
+            found[change_id] = {"facts": description.facts, "excerpt": description.excerpt}
+        return found
+
+    @_safe
+    def check(self, task_id: int) -> int:
+        """Start to ask the local model about a task."""
+        opened = self._open(task_id)
+        if opened.task.ended_ns is None and opened.task.ending != "not seen":
+            raise _Refused("This task has not ended yet. Check it when it is done.")
+
+        def work(job: Job) -> dict[str, Any]:
+            changes = [change for _, _, change in opened.changes()]
+            descriptions: list[Description] = []
+            for number, change in enumerate(changes):
+                if number % 20 == 0:
+                    job.step("Reading the changes", number, len(changes))
+                descriptions.append(describe(self._vault, change))
+            model = self._model()
+            job.on_stop = model.cancel
+
+            def say(progress: Progress) -> None:
+                job.step(progress.message, progress.done, progress.total)
+
+            job.step("Asking the local model")
+            if not model.ready():
+                raise _Refused("The local model isn't there. Start Ollama and try again.")
+            findings = check(_request(opened.task), descriptions, model, say)
+            self._memory.save_answers(opened.task.id, opened.version, findings)
+            return {"task": opened.task.id}
+
+        return self._jobs.start("check", "check", work)
+
+    @_safe
+    def start_pasted(self, request: str) -> int:
+        """Begin a task for a tool that Revocamen isn't connected to."""
+        text = _text(request).strip()
+        if not text:
+            raise _Refused("Paste the request first.")
+        if len(text) > MOST_REQUEST:
+            raise _Refused("That request is too long.")
+        if not self._tasks.folders():
+            raise _Refused("Choose a folder to protect first.")
+
+        def work(job: Job) -> dict[str, Any]:
+            job.step("Saving your folders before the work starts")
+            return {"task": self._tasks.start("pasted", text)}
+
+        return self._jobs.start("start_pasted", "files", work, can_stop=False)
+
+    @_safe
+    def end_pasted(self, task_id: int) -> int:
+        """The work of a pasted request is done."""
+        task = self._find_task(task_id)
+        if task.tool != "pasted" or task.ended_ns is not None:
+            raise _Refused("That task isn't waiting for its end.")
+
+        def work(job: Job) -> dict[str, Any]:
+            job.step("Saving what changed")
+            self._tasks.end(task.id, "done")
+            return {"task": task.id}
+
+        return self._jobs.start("end_pasted", "files", work, can_stop=False)
+
+    # --- Undo
+
+    @_safe
+    def plan_undo(self, task_id: int, version: str, change_ids: list[str]) -> dict[str, Any]:
+        """Work out what undoing these changes would do. Nothing happens yet."""
+        opened = self._open(task_id, version)
+        if opened.task.ended_ns is None and opened.task.ending != "not seen":
+            raise _Refused(STILL_RUNNING)
+        chosen = _chosen(opened.changes(), change_ids)
+        if not chosen:
+            raise _Refused("Tick at least one change first.")
+        plans = []
+        for folder in opened.folders:
+            changes = [change for _, its_folder, change in chosen if its_folder is folder]
+            if changes:
+                assert folder.before is not None and folder.after is not None
+                paths = {p for change in changes for p in (change.path, change.old_path) if p}
+                plans.append(plan(self._vault, folder.before, folder.after, paths))
+        return self._show(_Undo(opened.task.id, plans))
+
+    @_safe
+    def plan_undo_restore(self, restore_id: int) -> dict[str, Any]:
+        """Work out what taking back an earlier undo would do."""
+        for restore in self._memory.restores():
+            if restore.id == _number(restore_id):
+                one = plan(self._vault, restore.before_id, restore.after_id)
+                return self._show(_Undo(restore.task_id, [one]))
+        raise _Refused(NOT_FOUND)
+
+    @_safe
+    def undo(self, token: str, yes: list[str]) -> int:
+        """Carry out a plan that was shown. `yes` holds the conflicts that the person said
+        yes to, one by one. A plan can be used once."""
+        agreed = {_text(step_id) for step_id in _list(yes)}
+        with self._lock:
+            undo = self._undos.get(_text(token))
+            if undo is None:
+                raise _Refused("That plan has been used or is too old. Make a new one.")
+            conflicts = {i for i, _, step in undo.steps() if step.state == "conflict"}
+            if not agreed <= conflicts:
+                raise _Refused(WRONG_INPUT)
+            job_id = self._jobs.start(
+                "undo", "files", lambda job: self._carry_out(job, undo, agreed), can_stop=False
+            )
+            del self._undos[token]  # only once the job has really started
+            return job_id
+
+    @_safe
+    def restores(self) -> list[dict[str, Any]]:
+        """Earlier undos that can be taken back, newest first."""
+        folders = {n: str(root) for n, root, *_ in self._vault.snapshots()}
+        return [
+            {
+                "id": restore.id,
+                "task": restore.task_id,
+                "folder": folders[restore.before_id],
+                "done_ms": restore.done_ns // 1_000_000,
+            }
+            for restore in self._memory.restores()
+            if restore.before_id in folders and restore.after_id in folders
+        ]
+
+    # --- Storage
+
+    @_safe
+    def storage_used(self) -> dict[str, Any]:
+        snapshots = self._vault.snapshots()
+        return {
+            "bytes": self._vault.size(),
+            "copies": len(snapshots),
+            "oldest_ms": min((ns for *_, ns, _ in snapshots), default=0) // 1_000_000,
+            "place": str(self._vault.folder),
+        }
+
+    @_safe
+    def plan_clean_up(self, before_ms: int) -> dict[str, Any]:
+        """Work out what removing copies from before a moment would do."""
+        found = storage.plan_clean_up(self._vault, self._tasks, _number(before_ms) * 1_000_000)
+        token = uuid4().hex
+        self._clean_ups = {token: found}
+        return {
+            "token": token,
+            "copies": len(found.snapshots),
+            "frees": found.frees,
+            "kept": found.kept,
+        }
+
+    @_safe
+    def clean_up(self, token: str) -> int:
+        """Remove for good what the plan showed."""
+        found = self._clean_ups.pop(_text(token), None)
+        if found is None:
+            raise _Refused("That plan has been used or is too old. Make a new one.")
+
+        def work(job: Job) -> dict[str, Any]:
+            job.step("Removing old copies")
+            freed = storage.clean_up(
+                self._vault, self._tasks, found, lambda b: job.step("Removing old copies", b)
+            )
+            return {"freed": freed}
+
+        return self._jobs.start("clean_up", "files", work)
+
+    # --- Jobs
+
+    @_safe
+    def job(self, job_id: int) -> dict[str, Any]:
+        job = self._jobs.get(_number(job_id))
+        if job is None:
+            raise _Refused(NOT_FOUND)
+        return self._job(job)
+
+    @_safe
+    def stop(self, job_id: int) -> bool:
+        """Ask a job to stop. Return whether it can."""
+        return self._jobs.stop(_number(job_id))
+
+    # --- Not for the page
+
+    def _may_close(self) -> bool:
+        """Whether the window may close now. Not during work that can't be cut off."""
+        return all(job.can_stop for job in self._jobs.running())
+
+    def _stop_all(self) -> None:
+        for job in self._jobs.running():
+            self._jobs.stop(job.id)
+
+    def _job(self, job: Job) -> dict[str, Any]:
+        state = job.state  # read first: once it isn't "running", the rest stays as it is
+        return {
+            "id": job.id,
+            "name": job.name,
+            "state": state,
+            "message": job.message,
+            "done": job.done,
+            "total": job.total,
+            "can_stop": job.can_stop,
+            "result": job.result if state == "done" else None,
+        }
+
+    def _claude(self) -> dict[str, Any]:
+        """Whether Claude Code is connected to this vault, and if the file can be read."""
+        wanted = claude_code.hook_command(self._vault.folder)
+        try:
+            state = claude_code.connected(self._settings, wanted)
+        except (claude_code.SettingsError, OSError) as error:
+            return {"connected": False, "problem": explain(error)}
+        return {"connected": state, "problem": ""}
+
+    def _folder(self, folder: Folder) -> dict[str, Any]:
+        return {
+            "id": _folder_id(folder.path),
+            "path": str(folder.path),
+            "left_out": list(folder.excluded),
+            "largest": folder.max_file_bytes,
+            "there": folder.path.is_dir(),
+        }
+
+    def _find_folder(self, folder_id: str) -> Folder:
+        for folder in self._tasks.folders():
+            if _folder_id(folder.path) == _text(folder_id):
+                return folder
+        raise _Refused(NOT_FOUND)
+
+    def _remember_pick(self, path: Path) -> str:
+        token = uuid4().hex
+        self._picked[token] = path
+        return token
+
+    def _find_task(self, task_id: int) -> Task:
+        found = self._tasks.list(only=_number(task_id))
+        if not found:
+            raise _Refused(NOT_FOUND)
+        return found[0]
+
+    def _open(self, task_id: int, version: str | None = None) -> _Opened:
+        task = self._find_task(task_id)
+        # Read before and after, so that the changes belong to this version for sure.
+        for _ in range(3):
+            pairs = self._tasks.snapshots(task.id)
+            found = self._tasks.changes(task.id)
+            if self._tasks.snapshots(task.id) == pairs:
+                break
+        else:
+            raise _Refused("This task is changing right now. Try again.")
+        now = _version(pairs)
+        if version is not None and _text(version) != now:
+            raise _Refused(OLD_PAGE)
+        folders = [_Folder(path, *pairs[path], found[path]) for path in pairs]
+        return _Opened(task, now, folders)
+
+    def _count_changes(self, opened: _Opened) -> int | None:
+        if any("" in folder.found.unknown for folder in opened.folders):
+            return None
+        number = len(opened.changes())
+        self._memory.save_count(opened.task.id, opened.version, number)
+        return number
+
+    def _task(self, task: Task) -> dict[str, Any]:
+        return {
+            "id": task.id,
+            "tool": task.tool,
+            "requests": list(task.requests),
+            "started_ms": task.started_ns // 1_000_000,
+            "ended_ms": None if task.ended_ns is None else task.ended_ns // 1_000_000,
+            "ending": task.ending,
+            "overlaps": list(task.overlaps),
+            "problems": list(task.problems),
+        }
+
+    def _show(self, undo: _Undo) -> dict[str, Any]:
+        token = uuid4().hex
+        with self._lock:
+            self._undos[token] = undo
+            while len(self._undos) > 20:
+                del self._undos[next(iter(self._undos))]
+        return {
+            "token": token,
+            "warning": YOUR_OWN_FILES,
+            "folders": [_shown(one.root) for one in undo.plans],
+            "steps": [
+                {
+                    "id": step_id,
+                    "folder": number,
+                    "path": step.path,
+                    "action": step.action,
+                    "state": step.state,
+                    "reason": step.reason,
+                }
+                for step_id, number, step in undo.steps()
+            ],
+        }
+
+    def _carry_out(self, job: Job, undo: _Undo, agreed: set[str]) -> dict[str, Any]:
+        files: list[dict[str, str]] = []
+        taken_back: list[int] = []
+        problems: list[str] = []
+        for number, one in enumerate(undo.plans):
+            job.step("Putting files back", number, len(undo.plans))
+            overwrite = [step.path for i, n, step in undo.steps() if n == number and i in agreed]
+            try:
+                report = apply(self._vault, one, overwrite)
+            except (VaultError, OSError, sqlite3.Error) as error:
+                # Nothing in this folder was touched. The others must still be reported.
+                problems.append(f"{_shown(one.root)}: {explain(error)}")
+                continue
+            files += [_result(one.root, result) for result in report.results]
+            if report.finished is not None:
+                try:
+                    taken_back.append(
+                        self._memory.add_restore(
+                            undo.task_id, report.restore_point, report.finished
+                        )
+                    )
+                except sqlite3.Error:
+                    problems.append(f"{_shown(one.root)}: this undo can't be taken back from the app.")
+            else:
+                problems.append(f"{_shown(one.root)}: this undo can't be taken back from the app.")
+        return {"files": files, "problems": problems, "restores": taken_back}
+
+
+def _result(root: Path, result: Any) -> dict[str, str]:
+    return {
+        "folder": _shown(root),
+        "path": result.path,
+        "status": result.status,
+        "reason": result.reason,
+    }
+
+
+def _shown(path: Path) -> str:
+    """A path as people know it, without the prefix that Windows needs for long ones."""
+    return plain_path(str(path))
+
+
+def _version(pairs: dict[Path, tuple[int | None, int | None]]) -> str:
+    """Names the snapshots that a task's changes are worked out from."""
+    return ",".join(f"{before or '-'}/{after or '-'}" for before, after in pairs.values())
+
+
+def _light(change: Change) -> Description:
+    """Enough for the rules, without reading any content."""
+    emptied = change.kind == "edited" and change.after is not None and change.after.size == 0
+    return Description(change.path, change.kind, (EMPTIED,) if emptied else (), "", change.old_path)
+
+
+def _request(task: Task) -> str:
+    return "\n\n".join(task.requests)
+
+
+def _count(answers: list[Finding] | None, label: str) -> int | None:
+    return None if answers is None else sum(finding.label == label for finding in answers)
+
+
+def _chosen(
+    changes: list[tuple[str, _Folder, Change]], change_ids: Any
+) -> list[tuple[str, _Folder, Change]]:
+    wanted = {_text(change_id) for change_id in _list(change_ids)}
+    found = [item for item in changes if item[0] in wanted]
+    if len(found) != len(wanted):
+        raise _Refused(WRONG_INPUT)
+    return found
+
+
+def _folder_id(path: Path) -> str:
+    return hashlib.sha256(os.fsencode(path_key(str(path)))).hexdigest()[:16]
+
+
+def _is_protected(path: Path, folders: Sequence[Folder]) -> bool:
+    key = path_key(str(path))
+    return any(path_key(str(folder.path)) == key for folder in folders)
+
+
+def _inner_path(name: Any) -> str:
+    """A path to leave out, which must lie inside the folder."""
+    parts = _text(name).strip().replace("\\", "/").strip("/").split("/")
+    if any(part in ("", ".", "..") or ":" in part for part in parts):
+        raise _Refused("What to leave out must be a file or folder inside the folder.")
+    return "/".join(parts)
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str):
+        raise _Refused(WRONG_INPUT)
+    return value
+
+
+def _number(value: Any) -> int:
+    # JavaScript has one kind of number, so 5 can arrive as 5.0.
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
+        raise _Refused(WRONG_INPUT)
+    return int(value)
+
+
+def _list(value: Any) -> list[Any]:
+    if not isinstance(value, list):
+        raise _Refused(WRONG_INPUT)
+    return value

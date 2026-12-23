@@ -71,6 +71,15 @@ def add_hooks(settings: Path, command: list[str]) -> bool:
     return True
 
 
+def connected(settings: Path, command: list[str]) -> bool:
+    """Return whether the file has our entry for every event, with exactly `command`.
+
+    Raises SettingsError if the file isn't valid and OSError if it can't be read.
+    """
+    hooks = _parse(_read(os.path.realpath(settings)) or b"").get("hooks", {})
+    return all(_group(event, command) in hooks.get(event, []) for event in LIMITS)
+
+
 def remove_hooks(settings: Path) -> bool:
     """Take our entries out again. Return whether the file was changed.
 

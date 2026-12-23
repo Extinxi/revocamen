@@ -1,0 +1,472 @@
+import json
+import shutil
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conftest import write
+from revocamen import bridge as module
+from revocamen.bridge import Bridge
+from revocamen.check import ModelGone
+from revocamen.tasks import Tasks
+from revocamen.vault import Vault, VaultError
+
+HOSTILE = '<img src=x onerror=alert(1)>"\'&\u202e\n</script>'
+
+# Everything the page can call. A new name here is a decision, not an accident.
+OFFERED = {
+    "overview", "finish_welcome", "model_ready", "pick", "protect", "unprotect", "bring_back",
+    "claude_preview", "connect_claude", "disconnect_claude", "tasks", "count", "task", "facts",
+    "check", "leave_out", "start_pasted", "end_pasted", "plan_undo", "plan_undo_restore", "undo", "restores",
+    "storage_used", "plan_clean_up", "clean_up", "job", "stop",
+}  # fmt: skip
+
+
+class FakeModel:
+    """Flags every change whose path holds "extra"."""
+
+    def __init__(self) -> None:
+        self.wait = threading.Event()
+        self.wait.set()
+        self.asked = threading.Event()
+        self.cancelled = False
+        self.there = True
+
+    def ready(self) -> bool:
+        return self.there
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        self.wait.set()
+
+    def ask(self, system: str, user: str, schema: dict[str, Any], think: bool) -> Any:
+        self.asked.set()
+        self.wait.wait(20)
+        if self.cancelled:
+            raise ModelGone("stopped")
+        verdict = lambda text: "not_asked" if "extra" in text else "asked"  # noqa: E731
+        if "changes" in schema["properties"]:
+            lines = [x for x in user.partition("CHANGES:\n")[2].splitlines() if x[:1].isdigit()]
+            return {
+                "changes": [
+                    {"n": n, "why": "Because.", "verdict": verdict(line)}
+                    for n, line in enumerate(lines, 1)
+                ]
+            }
+        one = verdict(user.partition("CHANGE TO JUDGE:")[2].splitlines()[1])
+        return {"what": "", "why": "Because.", "verdict": "extra" if one == "not_asked" else one}
+
+
+class App:
+    """A bridge with real parts behind it, and short ways to use it."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.root = tmp_path / "my project"
+        self.root.mkdir()
+        self.settings = tmp_path / "claude" / "settings.json"
+        self.vault = Vault(tmp_path / "vault")
+        self.tasks = Tasks(self.vault)
+        self.model = FakeModel()
+        self.picks: list[str | None] = [str(self.root)]
+        self.bridge = Bridge(
+            self.vault,
+            self.settings,
+            lambda: self.picks.pop(0),
+            [self.root, tmp_path / "missing"],
+            lambda: self.model,  # type: ignore[arg-type,return-value]
+        )
+
+    def get(self, name: str, *arguments: Any) -> Any:
+        answer = getattr(self.bridge, name)(*arguments)
+        json.dumps(answer)  # what pywebview does with it
+        assert answer["ok"], answer
+        return answer["data"]
+
+    def no(self, name: str, *arguments: Any) -> str:
+        answer = getattr(self.bridge, name)(*arguments)
+        assert not answer["ok"], answer
+        return answer["message"]
+
+    def wait(self, job_id: int) -> dict[str, Any]:
+        until = time.monotonic() + 30
+        while (job := self.get("job", job_id))["state"] == "running":
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        return job
+
+    def do(self, name: str, *arguments: Any) -> Any:
+        job = self.wait(self.get(name, *arguments))
+        assert job["state"] == "done", job
+        return job["result"]
+
+    def protect(self) -> None:
+        self.do("protect", self.get("pick")["pick"], [])
+
+    def run_task(self, work: Callable[[], object], request: str = "change a.txt") -> int:
+        task = self.tasks.start("claude-code", request, "session", str(time.time_ns()))
+        work()
+        self.tasks.end(task, "done")
+        return task
+
+    def usual_task(self, request: str = "change a.txt") -> int:
+        write(self.root / "a.txt", b"one")
+        write(self.root / "old.txt", b"old")
+        self.protect()
+
+        def work() -> None:
+            (self.root / "a.txt").write_bytes(b"two")
+            (self.root / "extra.txt").write_bytes(b"nobody asked")
+            (self.root / "old.txt").unlink()
+
+        return self.run_task(work, request)
+
+
+@pytest.fixture
+def app(tmp_path: Path) -> App:
+    return App(tmp_path)
+
+
+def test_only_these_functions_are_offered_to_the_page(app: App) -> None:
+    names = {name for name in dir(app.bridge) if not name.startswith("_")}
+    assert names == OFFERED
+
+
+@pytest.mark.parametrize("wrong", [None, "../..", {"a": 1}, [1], -1, 1.5, True, "x" * 10_000])
+def test_wrong_input_never_gets_an_error_through(app: App, wrong: Any) -> None:
+    app.usual_task()
+    before = sorted((p.name, p.read_bytes()) for p in app.root.iterdir())
+    needs = {
+        "protect": 2, "leave_out": 2, "unprotect": 1, "bring_back": 1, "count": 1, "task": 1, "facts": 3,
+        "check": 1, "end_pasted": 1, "plan_undo": 3, "plan_undo_restore": 1, "undo": 2,
+        "clean_up": 1, "job": 1,
+    }  # fmt: skip
+    for name, number in needs.items():
+        assert app.no(name, *[wrong] * number)
+        assert app.no(name, *[wrong] * (number + 1)) == module.WRONG_INPUT
+    assert sorted((p.name, p.read_bytes()) for p in app.root.iterdir()) == before
+
+
+def test_first_start(app: App) -> None:
+    first = app.get("overview")
+    assert first["folders"] == [] and not first["welcome_done"]
+    assert [item["path"] for item in first["suggested"]] == [str(app.root)]
+    assert app.no("start_pasted", "do it") == "Choose a folder to protect first."
+
+    result = app.do("protect", first["suggested"][0]["pick"], ["node_modules/", "sub\\data"])
+    assert result["left_out"] == ["node_modules", "sub/data"]
+    app.get("finish_welcome")
+    second = app.get("overview")
+    assert second["folders"] == [result] and second["welcome_done"]
+    assert second["suggested"] == []
+
+    changed = app.do("leave_out", result["id"], ["videos"])
+    assert changed["left_out"] == ["videos"] and changed["largest"] == module.DEFAULT_LIMIT
+    assert "inside" in app.no("leave_out", result["id"], ["../x"])
+
+    app.get("unprotect", result["id"])
+    assert app.get("overview")["folders"] == []
+    assert app.vault.snapshots()  # its copies stay
+
+
+@pytest.mark.parametrize("name", ["", "..", "a/../..", "C:/Windows", "/", "a//b"])
+def test_only_paths_inside_the_folder_can_be_left_out(app: App, name: str) -> None:
+    pick = app.get("pick")["pick"]
+    if name == "/":
+        name = "//"
+    assert "inside" in app.no("protect", pick, [name])
+    assert app.get("overview")["folders"] == []
+
+
+def test_nothing_is_picked(app: App) -> None:
+    app.picks = [None]
+    assert app.get("pick") is None
+
+
+def test_a_task_and_its_check(app: App) -> None:
+    task = app.usual_task()
+    assert app.get("tasks")[0]["changes"] is None  # nobody has looked yet
+    page = app.get("task", task)
+    assert not page["checked"] and page["folders"] == [{"path": str(app.root), "unknown": []}]
+    assert {(c["kind"], c["path"], c["label"]) for c in page["changes"]} == {
+        ("edited", "a.txt", "unsure"),
+        ("created", "extra.txt", "unsure"),
+        ("deleted", "old.txt", "unsure"),
+    }
+    (first,) = [c for c in page["changes"] if c["on_top"]]
+    assert first["path"] == "old.txt" and "model" not in first["reason"]
+
+    assert app.do("check", task) == {"task": task}
+    page = app.get("task", task)
+    assert page["checked"]
+    labels = {c["path"]: c["label"] for c in page["changes"]}
+    assert labels == {"a.txt": "asked", "extra.txt": "not_asked", "old.txt": "asked"}
+    (line,) = app.get("tasks")
+    assert (line["changes"], line["not_asked"], line["unsure"]) == (3, 1, 0)
+
+    ids = {c["path"]: c["id"] for c in page["changes"]}
+    facts = app.get("facts", task, page["version"], [ids["a.txt"]])
+    assert facts[ids["a.txt"]]["excerpt"] == "- one\n+ two"
+
+
+def test_undo_what_was_not_asked_and_take_the_undo_back(app: App) -> None:
+    task = app.usual_task()
+    page = app.get("task", task)
+    ids = {c["path"]: c["id"] for c in page["changes"]}
+    todo = app.get("plan_undo", task, page["version"], [ids["extra.txt"], ids["old.txt"]])
+    assert {(s["path"], s["action"], s["state"]) for s in todo["steps"]} == {
+        ("old.txt", "write", "ready"),
+        ("extra.txt", "remove", "ready"),
+    }
+    assert (app.root / "extra.txt").exists()  # nothing has happened yet
+
+    done = app.do("undo", todo["token"], [])
+    assert {(f["path"], f["status"]) for f in done["files"]} == {
+        ("old.txt", "restored"),
+        ("extra.txt", "removed"),
+    }
+    assert done["problems"] == [] and {f["folder"] for f in done["files"]} == {str(app.root)}
+    assert todo["folders"] == [str(app.root)]
+    assert not (app.root / "extra.txt").exists()
+    assert (app.root / "old.txt").read_bytes() == b"old"
+    assert (app.root / "a.txt").read_bytes() == b"two"
+    assert "used" in app.no("undo", todo["token"], [])
+
+    (restore,) = app.get("restores")
+    assert restore["id"] == done["restores"][0] and restore["folder"] == str(app.root)
+    back = app.get("plan_undo_restore", restore["id"])
+    app.do("undo", back["token"], [])
+    assert (app.root / "extra.txt").read_bytes() == b"nobody asked"
+    assert not (app.root / "old.txt").exists()
+
+
+def test_a_conflict_needs_its_own_yes(app: App) -> None:
+    task = app.usual_task()
+    (app.root / "a.txt").write_bytes(b"my own work since")
+    page = app.get("task", task)
+    todo = app.get("plan_undo", task, page["version"], [c["id"] for c in page["changes"]])
+    state = {s["path"]: (s["id"], s["state"]) for s in todo["steps"]}
+    assert state["a.txt"][1] == "conflict"
+    # A yes to something that isn't a conflict is a mistake, and nothing is done.
+    assert app.no("undo", todo["token"], [state["old.txt"][0]]) == module.WRONG_INPUT
+    app.do("undo", todo["token"], [])
+    assert (app.root / "a.txt").read_bytes() == b"my own work since"
+
+    todo = app.get("plan_undo", task, page["version"], [c["id"] for c in page["changes"]])
+    (conflict,) = [s["id"] for s in todo["steps"] if s["state"] == "conflict"]
+    app.do("undo", todo["token"], [conflict])
+    assert (app.root / "a.txt").read_bytes() == b"one"
+
+
+def test_undo_in_two_folders(app: App, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    write(other / "a.txt", b"one")
+    app.picks.append(str(other))
+    write(app.root / "a.txt", b"one")
+    app.protect()
+    app.protect()
+
+    def work() -> None:
+        (app.root / "a.txt").write_bytes(b"two")
+        (other / "a.txt").write_bytes(b"two")
+
+    task = app.run_task(work)
+    page = app.get("task", task)
+    assert len(page["changes"]) == 2
+    (only,) = [c["id"] for c in page["changes"] if page["folders"][c["folder"]]["path"] == str(other)]
+    app.do("undo", app.get("plan_undo", task, page["version"], [only])["token"], [])
+    assert (other / "a.txt").read_bytes() == b"one"
+    assert (app.root / "a.txt").read_bytes() == b"two"
+
+
+def test_one_folder_that_fails_does_not_hide_the_other(
+    app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    test_undo_in_two_folders(app, tmp_path)
+    task = app.get("tasks")[0]["id"]
+    (tmp_path / "other" / "a.txt").write_bytes(b"two")
+    page = app.get("task", task)
+    real = module.apply
+
+    def fail_first(vault: Vault, plan: Any, *arguments: Any) -> Any:
+        if plan.root.samefile(app.root):
+            raise VaultError("The disk is full.")
+        return real(vault, plan, *arguments)
+
+    monkeypatch.setattr(module, "apply", fail_first)
+    todo = app.get("plan_undo", task, page["version"], [c["id"] for c in page["changes"]])
+    done = app.do("undo", todo["token"], [])
+    assert done["problems"] == [f"{app.root}: The disk is full."]
+    assert [f["status"] for f in done["files"]] == ["restored"]
+
+
+def test_an_old_page_can_not_undo_a_task_that_went_on(app: App) -> None:
+    task = app.usual_task()
+    page = app.get("task", task)
+    ids = [c["id"] for c in page["changes"]]
+    assert app.no("plan_undo", task, "7/9", ids) == module.OLD_PAGE
+    assert app.no("facts", task, "7/9", ids) == module.OLD_PAGE
+    assert app.no("plan_undo", task, page["version"], ["0:99"]) == module.WRONG_INPUT
+    assert "Tick" in app.no("plan_undo", task, page["version"], [])
+
+
+def test_an_open_task_is_neither_checked_nor_undone(app: App) -> None:
+    app.protect()
+    task = app.tasks.start("claude-code", "do it", "session", "key")
+    page = app.get("task", task)
+    assert page["ending"] == "open" and page["folders"][0]["unknown"][0]["path"] == ""
+    assert "not ended" in app.no("check", task)
+    assert "not ended" in app.no("plan_undo", task, page["version"], [])
+
+
+def test_a_folder_that_could_not_be_compared_never_looks_unchanged(app: App) -> None:
+    app.protect()
+    task = app.tasks.start("claude-code", "do it", "session", "key")
+    shutil.rmtree(app.root)
+    app.tasks.end(task, "done")
+    page = app.get("task", task)
+    assert page["changes"] == [] and page["problems"]
+    assert page["folders"][0]["unknown"][0]["path"] == ""
+    assert app.get("count", task) is None and app.get("tasks")[0]["changes"] is None
+
+
+def test_bring_back_a_folder_that_is_gone(app: App) -> None:
+    app.usual_task()
+    folder = app.get("overview")["folders"][0]
+    assert "still there" in app.no("bring_back", folder["id"])
+    shutil.rmtree(app.root)
+    assert not app.get("overview")["folders"][0]["there"]
+    done = app.do("bring_back", folder["id"])
+    assert {f["status"] for f in done["files"]} == {"restored"}
+    assert (app.root / "a.txt").read_bytes() == b"two"
+
+
+def test_a_pasted_request(app: App) -> None:
+    app.protect()
+    assert "Paste" in app.no("start_pasted", "  ")
+    assert "too long" in app.no("start_pasted", "x" * (module.MOST_REQUEST + 1))
+    task = app.do("start_pasted", "write a poem")["task"]
+    (app.root / "poem.txt").write_bytes(b"roses")
+    app.do("end_pasted", task)
+    page = app.get("task", task)
+    assert page["requests"] == ["write a poem"] and page["changes"][0]["path"] == "poem.txt"
+    assert "waiting" in app.no("end_pasted", task)
+
+
+def test_connect_claude_code_and_take_it_out_again(app: App) -> None:
+    before = b'{\n  "theme": "dark"\n}\n'
+    write(app.settings, before)
+    assert app.get("overview")["claude"] == {"connected": False, "problem": ""}
+    shown = app.get("claude_preview")
+    assert shown["file"] == str(app.settings) and app.settings.read_bytes() == before
+    assert app.get("connect_claude")["connected"]
+    assert json.loads(app.settings.read_bytes())["theme"] == "dark"
+    assert not app.get("disconnect_claude")["connected"]
+    assert app.settings.read_bytes() == before
+
+    write(app.settings, b"{broken")
+    assert app.get("overview")["claude"]["problem"]
+    app.no("connect_claude")
+    assert app.settings.read_bytes() == b"{broken"
+
+
+def test_check_without_a_model_keeps_no_answers(app: App) -> None:
+    task = app.usual_task()
+    app.model.there = False
+    assert app.get("model_ready") is False
+    job = app.wait(app.get("check", task))
+    assert job["state"] == "failed" and "Ollama" in job["message"]
+    assert not app.get("task", task)["checked"]
+
+
+def test_a_check_can_be_stopped_while_files_are_put_back(app: App) -> None:
+    task = app.usual_task()
+    app.model.wait.clear()
+    checking = app.get("check", task)
+    assert app.model.asked.wait(20)
+    assert "still running" in app.no("check", task)
+    page = app.get("task", task)
+    todo = app.get("plan_undo", task, page["version"], [page["changes"][0]["id"]])
+    app.do("undo", todo["token"], [])  # another lane
+    assert app.get("stop", checking)
+    assert app.wait(checking)["state"] == "stopped"
+    assert not app.get("task", task)["checked"]
+
+
+def test_a_restore_can_not_be_cut_off(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    task = app.usual_task()
+    page = app.get("task", task)
+    todo = app.get("plan_undo", task, page["version"], [page["changes"][0]["id"]])
+    second = app.get("plan_undo", task, page["version"], [page["changes"][1]["id"]])
+    go_on, started, real = threading.Event(), threading.Event(), module.apply
+
+    def slow(*arguments: Any) -> Any:
+        started.set()
+        go_on.wait(20)
+        return real(*arguments)
+
+    monkeypatch.setattr(module, "apply", slow)
+    job = app.get("undo", todo["token"], [])
+    assert started.wait(20)
+    assert not app.get("stop", job) and not app.bridge._may_close()
+    assert [j["name"] for j in app.get("overview")["running"]] == ["undo"]
+    assert "still running" in app.no("undo", second["token"], [])
+    go_on.set()
+    assert app.wait(job)["state"] == "done" and app.bridge._may_close()
+    app.do("undo", second["token"], [])  # the refusal didn't use up the plan
+
+
+def test_storage(app: App) -> None:
+    app.usual_task()
+    used = app.get("storage_used")
+    assert used["bytes"] > 0 and used["copies"] == 2 and used["place"] == str(app.vault.folder)
+    now = time.time_ns() // 1_000_000
+    assert "24 hours" in app.no("plan_clean_up", now)
+    with sqlite3.connect(app.vault.folder / "vault.db") as db:
+        db.execute("UPDATE snapshots SET started_ns = 1")
+        db.execute("INSERT INTO snapshots SELECT 90 + id, root, root_key, 1, '' FROM snapshots")
+    with sqlite3.connect(app.vault.folder / "tasks.db") as db:
+        db.execute("DELETE FROM sides")
+    todo = app.get("plan_clean_up", now - 3 * 86_400_000)
+    assert todo["copies"] == 2 and todo["kept"] == 2
+    assert app.do("clean_up", todo["token"])["freed"] > 0
+    assert app.get("storage_used")["copies"] == 2
+    assert "used" in app.no("clean_up", todo["token"])
+
+
+def test_hostile_text_comes_through_as_text(app: App) -> None:
+    task = app.usual_task(HOSTILE)
+    assert app.get("task", task)["requests"] == [HOSTILE]
+
+
+def test_answers_belong_to_one_version_of_a_task(app: App) -> None:
+    task = app.usual_task()
+    app.do("check", task)
+    page = app.get("task", task)
+    assert page["checked"]
+    # Another snapshot takes the place of the task's end, as after background work.
+    (app.root / "later.txt").write_bytes(b"later")
+    new = app.vault.snapshot(app.root)
+    with sqlite3.connect(app.vault.folder / "tasks.db") as db:
+        db.execute("UPDATE sides SET snapshot_id = ? WHERE side = 'end'", (new,))
+    now = app.get("task", task)
+    assert not now["checked"] and len(now["changes"]) == 4
+    assert app.get("tasks")[0]["not_asked"] is None
+
+
+@pytest.mark.parametrize(
+    "error", [sqlite3.OperationalError("C:\\secret"), OSError(5, "C:\\secret"), RuntimeError("C:\\secret")]
+)
+def test_errors_never_quote_the_system(
+    app: App, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(*_: object, **__: object) -> None:
+        raise error
+
+    monkeypatch.setattr(app.bridge._tasks, "list", fail)
+    message = app.no("tasks")
+    assert message and "secret" not in message
