@@ -37,7 +37,7 @@ Your tasks are saved even when Revocamen isn't running. If the model isn't ready
 4. Read the plan. Nothing has happened yet. If you changed a file after the task, Revocamen asks before it replaces it.
 5. Press the undo button. Your files are saved once more first, so **Undo this undo** brings back what was there.
 
-Folders that the task made are removed too, if they are empty after the undo. A folder that was there before, or that holds anything at all, stays. If the task renamed a folder, the empty one with the new name stays too, because Windows still gives it the old date. You can delete it yourself.
+Folders that the task made are removed too, if they are empty after the undo. A folder that was there before, or that holds anything at all, stays. If the task renamed a folder, the empty one with the new name stays too, because Windows still gives it the old date. The same goes if you undo, take that back and undo again. You can delete such a folder yourself.
 
 | Label | What it means |
 | --- | --- |
@@ -53,6 +53,7 @@ The local model makes mistakes. Read the list before you undo, and also when eve
 - **Your own work during a task looks like the AI's.** Revocamen sees that a file changed, not who changed it.
 - **Requests that changed nothing aren't in the list.** If you ask Claude Code something and no saved folder changes, the task is left out, and the text of your request is deleted after an hour or at your next request. If Revocamen can't be sure that nothing changed, the task stays.
 - **Some tasks look automatic.** Claude Code also sends messages by itself, for example when background work is done. It doesn't say which ones, so Revocamen only marks those that look like it.
+- **Two tasks at once see each other's changes.** Revocamen says so on the page of the task. Then look at who did what before you undo.
 - **Copies take room.** **Settings → Saved copies** shows how much. Old ones go only when you ask.
 - **It isn't a backup.** The copies are on the same disk, and any program you run could delete them.
 - **It can't undo** what happened online, in sent messages, or in folders you didn't protect.

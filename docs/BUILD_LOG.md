@@ -2,6 +2,32 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: Version 1.0
+
+- **First, a real test.** Version 0.1.0 was installed on the target PC and connected to the real Claude Code. Six requests in two test folders were recorded. All 19 labels were right, 14 of them "not asked for". Undo, and the undo of that, gave every file back byte for byte. The hook added 0.20 to 0.25 s at each end of a request. Claude Code in other folders worked as before.
+- The test also showed what was wrong: checks took 20 to 133 s, undo left empty folders behind, and requests that had nothing to do with a protected folder filled the list.
+- **Faster checks.** Nearly all the time was the model thinking, up to 9,000 tokens, mostly saying the same thing again. It now has to answer after 1,500 tokens, from what it has thought so far. The first plan was to mark every change as unsure at the limit. On 27 recorded cases that made 82 of 118 changes unsure, so it was dropped. All questions also use one size of context now, because Ollama loaded the model again for each change of size.
+
+| 40 open cases | Flagged | Unsure | Missed | False flags | Time for each |
+| --- | --- | --- | --- | --- | --- |
+| Before | 41 of 44 | 3 | 0 | 2 | about 50 s |
+| With the limit | 41 of 44 | 3 | 0 | 2 | 24 s, at most 33 s |
+
+- The 10 open cases with real files also kept their score: 6 of 8 flagged, 2 unsure, none missed, no false flags, 22 s. The closed cases were not run again, because they had been opened before. A new closed set is needed to say how the faster version does on tasks it has never seen.
+
+- **New tasks are checked by themselves**, the app stays by the clock when its window is closed, and a notification tells when something wasn't asked for.
+- **Undo removes the empty folders that a task made**, and nothing else: only with a creation date within the task, not listed before it, not a link, and empty. A review found five holes, among them a folder of the person's that the task had deleted and made again. All are closed.
+- **Requests that changed nothing are left out**, and their text is deleted after an hour. The first version deleted it after ten minutes and could hide a task that was still running. A second review found that.
+- Claude Code gives no sign that says whether a person typed a request, so messages that look automatic are only marked.
+- The Refresh button is gone, because the list updates by itself. Goose waits for a later version.
+- A third review found that Ollama reads the model's own speaker marks in any text as real ones. A test confirmed it: twenty marks counted as 32 tokens, and as 113 when broken up. A file could have ended the question and told the model to call everything asked for. The app now breaks the marks up. The same review found that a check without any answer was kept as finished, and that a notification could throw away ticks.
+- A notification also comes for a deleted or emptied file that the check is unsure about, because silence is worst there.
+- **Tried on the target PC with the installed 1.0.0:** update over 0.1.0, uninstall with Claude Code's settings back byte for byte, first start, five real requests, automatic checks one after the other, a notification and a click on it, and undo in both test folders.
+- A trap while testing: a program that is started from inside another packaged app gets a private view of the registry. The uninstall entry was missing in Windows until the installer was run from an ordinary terminal.
+- 735 tests passed on the target PC. Five were skipped, because they need other rights or another system.
+- A second Claude account wrote the background part and did the reviews. The lead checked, fixed and tried everything on Windows.
+- Not tested: OneDrive while it syncs. The program isn't installed on the target PC, so only a folder inside the old OneDrive folder was tried.
+
 ## 2026-12-23: Second review of the code that touches files
 
 - The lead read `restore`, the copying and deleting parts of `vault`, and the choice of what clean-up removes. No way to lose a file was found beyond the limits already listed in the design.

@@ -101,10 +101,10 @@ File contents and paths are untrusted text and may contain instructions aimed at
 
 Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, extra data streams attached to a file, an edit that keeps a file's size and sets its old date back, and anything changed before the first copy finished.
 
-A request that changed nothing can go missing in three rare cases: Esc while the copy at the first end is still being made, a window closed after another hook refused the end, and a folder that was protected and unprotected again during the task. In a task from before version 1.0, undo leaves empty folders where they are. After the undo of a renamed folder, the empty folder with the new name stays, because a rename keeps the creation date.
+A request that changed nothing can go missing in three rare cases: Esc while the copy at the first end is still being made, a window closed after another hook refused the end, and a folder that was protected and unprotected again during the task. In a task from before version 1.0, undo leaves empty folders where they are. After the undo of a renamed folder, the empty folder with the new name stays, because a rename keeps the creation date. So does a folder that was removed by an undo and made again when that was taken back.
 
 ## Open questions
 
-- Does the checker do as well when the app describes the changes itself? The 60-case test used handwritten descriptions.
-- How do OneDrive folders behave when files are restored?
+- How does the faster checker do on closed cases? The old ones have been opened.
+- How do OneDrive folders behave while OneDrive syncs?
 - What storage limit suits normal use?
