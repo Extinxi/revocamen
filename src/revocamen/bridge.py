@@ -25,7 +25,7 @@ from uuid import uuid4
 
 from revocamen import __version__, claude_code, startup, storage
 from revocamen.changes import Change, ChangeSet, path_key
-from revocamen.check import NO_MODEL, Finding, Model, Progress, check
+from revocamen.check import LOST, NO_ANSWER, NO_MODEL, Finding, Model, Progress, check
 from revocamen.describe import EMPTIED, Description, describe
 from revocamen.jobs import Busy, Job, Jobs
 from revocamen.memory import Memory
@@ -45,6 +45,8 @@ WITH_WINDOWS = "start_with_windows"  # a choice too, but Windows itself keeps it
 
 GUIDE = Path(__file__).with_name("guide.html")  # only there in the installed program
 
+TURN_SECONDS = 30.0  # for a person who was told that another task is being checked
+NOTHING_JUDGED = (NO_MODEL, NO_ANSWER, LOST)
 MOST_WATCHED = 50  # the newest tasks, which are looked at every few seconds
 # After this long, copies that a task still waits for were cut off and won't come.
 COPYING_NS = 10 * 60 * 1_000_000_000
@@ -171,6 +173,7 @@ class Bridge:
         self._clean_ups: dict[str, storage.CleanUp] = {}
         self._checking: dict[int, int] = {}  # the task that each check is about, by job
         self._on_page: int | None = None  # the task that the page shows
+        self._my_turn: float | None = None  # until then, automatic checks let the person go first
 
     # --- Start and settings
 
@@ -415,7 +418,14 @@ class Bridge:
     @_safe
     def check(self, task_id: int) -> int:
         """Start to ask the local model about a task."""
-        return self._start_check(self._open(task_id))
+        opened = self._open(task_id)
+        try:
+            job_id = self._start_check(opened)
+        except Busy:
+            self._my_turn = time.monotonic() + TURN_SECONDS
+            raise _Refused("Another task is being checked. Try again in a moment.") from None
+        self._my_turn = None
+        return job_id
 
     def _start_check(self, opened: _Opened) -> int:
         if opened.task.ended_ns is None and opened.task.ending != "not seen":
@@ -438,6 +448,9 @@ class Bridge:
             if not model.ready():
                 raise _Refused("The local model isn't there. Start Ollama and try again.")
             findings = check(_request(opened.task), descriptions, model, say)
+            # Without a single answer, the task must stay unchecked and keep earlier answers.
+            if findings and all(any(t in f.reason for t in NOTHING_JUDGED) for f in findings):
+                raise _Refused("The local model gave no answer. Try again later.")
             self._memory.save_answers(opened.task.id, opened.version, findings)
             return {"task": opened.task.id}
 
@@ -615,8 +628,14 @@ class Bridge:
         return True
 
     def _lanes(self) -> set[str]:
-        """The kinds of work that are running."""
-        return {job.lane for job in self._jobs.running()}
+        """The kinds of work that are running, or that the person waits to start."""
+        lanes = {job.lane for job in self._jobs.running()}
+        if self._my_turn is not None:
+            if "check" in lanes:
+                self._my_turn = time.monotonic() + TURN_SECONDS
+            elif time.monotonic() < self._my_turn:
+                lanes.add("check")
+        return lanes
 
     def _job_state(self, job_id: int) -> str:
         job = self._jobs.get(job_id)

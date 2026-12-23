@@ -67,7 +67,11 @@ begin
   AskToQuit;
   Result := True;
   while Result and CheckForMutexes('RevocamenIsRunning') do
+  begin
     Result := SuppressibleMsgBox(Words, mbError, MB_OKCANCEL, IDCANCEL) = IDOK;
+    if Result then
+      AskToQuit;  // closing the window may only have hidden it
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

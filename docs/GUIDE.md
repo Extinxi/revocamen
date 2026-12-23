@@ -31,7 +31,7 @@ Your tasks are saved even when Revocamen isn't running. If the model isn't ready
 
 ## Look at a task and undo
 
-1. Open a task. If it isn't checked yet, **Check what I asked for** starts the local model. It often takes about a minute.
+1. Open a task. If it isn't checked yet, **Check what I asked for** starts the local model. It takes about half a minute, and longer for many changes.
 2. Changes that need your eyes come first. **Show what changed** shows the old and new text.
 3. Tick what you want back, and press **Undo the ones I ticked**.
 4. Read the plan. Nothing has happened yet. If you changed a file after the task, Revocamen asks before it replaces it.
@@ -65,6 +65,7 @@ The local model makes mistakes. Read the list before you undo, and also when eve
 | --- | --- |
 | A request is missing | If it changed nothing, that is normal. Otherwise, check that Claude Code is connected, then start a new Claude Code session. |
 | Revocamen doesn't start with Windows | Turn it on in **Settings**, and look in Windows' own settings under Apps, Startup. |
+| It no longer checks new tasks | It must be running. If you started to uninstall it and changed your mind, open it again. |
 | No notification came | Windows holds them back in Do not disturb. The task still says what was found. |
 | A task says a folder could not be saved | Changes there are unknown. Claude Code itself was not stopped. |
 | "This folder is gone" | Press **Bring it back**. |

@@ -12,7 +12,7 @@ import pytest
 from conftest import windows, write
 from revocamen import bridge as module
 from revocamen.bridge import Bridge
-from revocamen.check import ModelGone
+from revocamen.check import LOST, ModelGone
 from revocamen.tasks import AT_END, UNFINISHED, Tasks
 from revocamen.vault import Vault, VaultError
 
@@ -37,6 +37,7 @@ class FakeModel:
         self.asked = threading.Event()
         self.cancelled = False
         self.there = True
+        self.lost = False
 
     def ready(self) -> bool:
         return self.there
@@ -50,6 +51,8 @@ class FakeModel:
         self.wait.wait(20)
         if self.cancelled:
             raise ModelGone("stopped")
+        if self.lost:
+            raise ModelGone(LOST)
         verdict = lambda text: "not_asked" if "extra" in text else "asked"  # noqa: E731
         if "changes" in schema["properties"]:
             lines = [x for x in user.partition("CHANGES:\n")[2].splitlines() if x[:1].isdigit()]
@@ -435,7 +438,7 @@ def test_a_check_can_be_stopped_while_files_are_put_back(app: App) -> None:
     app.model.wait.clear()
     checking = app.get("check", task)
     assert app.model.asked.wait(20)
-    assert "still running" in app.no("check", task)
+    assert "Another task" in app.no("check", task)
     page = app.get("task", task)
     todo = app.get("plan_undo", task, page["version"], [page["changes"][0]["id"]])
     app.do("undo", todo["token"], [])  # another lane
@@ -606,3 +609,32 @@ def test_a_task_is_settled_when_its_copies_are_made(app: App) -> None:
     with sqlite3.connect(app.vault.folder / "tasks.db") as db:
         db.execute("UPDATE tasks SET ended_ns = ended_ns - ?", (module.COPYING_NS + 10**9,))
     assert app.get("tasks")[0]["settled"]
+
+
+def test_a_check_without_any_answer_is_not_kept(app: App) -> None:
+    task = app.usual_task()
+    app.wait(app.get("check", task))
+    before = app.get("task", task)
+    assert before["checked"]
+    app.model.lost = True
+    job = app.get("check", task)
+    while (state := app.get("job", job))["state"] == "running":
+        time.sleep(0.02)
+    assert state["state"] == "failed" and "no answer" in state["message"]
+    assert app.get("task", task) == before
+
+
+def test_a_person_who_had_to_wait_goes_before_automatic_checks(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = app.usual_task()
+    app.model.wait.clear()
+    started = app.bridge._begin_check(task)
+    assert started is not None
+    assert "Another task" in app.no("check", task)
+    app.model.wait.set()
+    app.wait(started[0])
+    assert app.bridge._lanes() == {"check"}  # so the watch starts nothing
+    monkeypatch.setattr(module, "TURN_SECONDS", 0.0)
+    app.wait(app.get("check", task))
+    assert app.bridge._lanes() == set()

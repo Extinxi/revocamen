@@ -110,8 +110,10 @@ async function follow(id, place, going = () => true) {
 }
 
 // Opens a page. `make` returns its nodes, and an error becomes the page.
+let current = null; // the page of a task, if that is open
 async function open(name, make) {
   const mine = ++visit;
+  current = null;
   call('visible_task', null).catch(() => {}); // the page of a task says its own right after
   menu(name);
   let nodes;
@@ -272,7 +274,9 @@ function showTasks() {
         if (lines.has(task.id)) { lines.get(task.id).update(task); continue; }
         const line = taskLine(task);
         lines.set(task.id, line);
-        list.prepend(line.row);
+        // A task that wasn't listed for a while can be older than the first row.
+        const older = Math.max(0, ...[...lines.keys()].filter((id) => id < task.id));
+        list.insertBefore(line.row, older ? lines.get(older).row : null);
       }
       if (first && page.scrollTop > 0) page.scrollTop += first.getBoundingClientRect().top - was;
     }
@@ -341,7 +345,13 @@ function summary(task) {
   return el('span', { className: 'soft' }, 'As you asked');
 }
 
-function showTask(id) {
+// After a click on a notification. If the task is open already, the person's ticks stay.
+function showFound(id) {
+  if (current && current.id === id) current.renew('The check is done.'); else showTask(id);
+}
+
+// `kept` holds the ticks from before the person looked at the undo and pressed Cancel.
+function showTask(id, kept = null) {
   return open('tasks', async () => {
     const mine = visit;
     const task = await call('task', id);
@@ -361,6 +371,7 @@ function showTask(id) {
       told = text;
       tell.replaceChildren(text, button('Show it', () => showTask(id), 'link'));
     }
+    current = { id, renew };
     async function look() {
       const now = await call('visible_task', id);
       if (mine !== visit || busy || !now.settled) return;
@@ -375,7 +386,7 @@ function showTask(id) {
     }
     keep(mine, look, true);
     const count = el('span', { className: 'soft', 'aria-live': 'polite' });
-    const undo = button('Undo the ones I ticked', async () => showPlan(await call('plan_undo', id, task.version, [...ticked]), () => showTask(id)), 'do');
+    const undo = button('Undo the ones I ticked', async () => showPlan(await call('plan_undo', id, task.version, [...ticked]), () => showTask(id, { version: task.version, ticks: [...ticked] })), 'do');
     const update = () => { count.textContent = ticked.size ? `${many(ticked.size, 'change')} ticked` : 'Tick what you want to undo'; undo.disabled = !ticked.size || !over; };
     const touch = () => { touched = true; update(); };
 
@@ -410,14 +421,15 @@ function showTask(id) {
       try { await follow(await call('check', id), place); renew('The check is done.'); } finally { busy = false; }
     }, task.checked ? 'plain' : 'do');
     top.push(el('div', { className: 'row' }, check, task.checked ? el('span', { className: 'soft small' }, 'The local model can be wrong. Read the list before you undo.')
-      : el('span', { className: 'soft small' }, 'The local model on this PC looks at each change. It takes about a minute.')), place);
+      : el('span', { className: 'soft small' }, 'The local model on this PC looks at each change. It takes about half a minute.')), place);
 
     const first = task.changes.filter((c) => c.on_top);
     const rest = task.changes.filter((c) => !c.on_top);
     const groups = [['Look at these first', first, true]];
     if (task.checked) for (const label of ['not_asked', 'unsure', 'needed', 'asked']) groups.push([WORDS[label].word, rest.filter((c) => c.label === label), label === 'not_asked' || label === 'unsure']);
     else groups.push([first.length ? 'All other changes' : 'Changes', rest, true]);
-    for (const change of task.changes) if (task.checked && change.label === 'not_asked') ticked.add(change.id);
+    if (kept && kept.version === task.version) { touched = true; kept.ticks.forEach((change) => ticked.add(change)); }
+    else for (const change of task.changes) if (task.checked && change.label === 'not_asked') ticked.add(change.id);
     update();
     const several = task.folders.length > 1;
     return [...top, ...groups.filter(([, changes]) => changes.length).map(([title, changes, wide]) =>

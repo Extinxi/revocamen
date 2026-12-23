@@ -75,7 +75,7 @@ Input: the request, plus for each change its path, kind, and a short diff or fil
 
 A reason that quotes evidence that isn't there turns the label into `unsure`. Deletions that aren't clearly asked for are always shown at the top, whatever the model says.
 
-The model judges the list as a whole, each change alone, and the list again with thinking. Disagreement gives `unsure`.
+The model judges the list as a whole, each change alone, and the list again with thinking. After 1,500 tokens of thinking it must answer. Disagreement gives `unsure`. If it gives no answer at all, the task stays unchecked.
 
 File contents and paths are untrusted text and may contain instructions aimed at the model. That is why the model has no tools and its output can only set a label.
 
@@ -91,6 +91,7 @@ File contents and paths are untrusted text and may contain instructions aimed at
 
 ## Privacy and security
 
+- Ollama reads the model's own speaker marks in any text as real ones. The app breaks them up before every question.
 - The vault holds copies of secrets such as `.env` files. Contents never go into logs, test data or a network call.
 - There is no local server. The window loads only files from the app, and text from requests and files is never shown as HTML.
 - A hook failure never stops the AI tool, but the app shows that the task wasn't covered.

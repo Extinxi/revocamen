@@ -153,6 +153,9 @@ class Model:
         Raises ModelError if this answer can't be used, and ModelGone if there is no
         point in asking again: no connection, no answer in time, or cancelled.
         """
+        # Ollama takes these marks in any text for real ones, so a file could end the question
+        # and go on as somebody else.
+        system, user = _without_marks(system), _without_marks(user)
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
@@ -219,14 +222,17 @@ class Model:
         return raw
 
 
+def _without_marks(text: str) -> str:
+    """The text, with the marks that divide the speakers and the thinking broken up."""
+    return re.sub(r"<(?=\||/?think)", "< ", text)
+
+
 def _after_thinking(system: str, user: str, thoughts: str) -> str:
     """The same question with the thinking so far, in the form that the model was trained on.
-    Ollama has no other way to end the thinking early. Without the marks of that form in the
-    texts, so that a file can't pretend to be another speaker."""
+    Ollama has no other way to end the thinking early. `system` and `user` must be without
+    the marks of that form."""
     thoughts = thoughts[: thoughts.rfind("\n") + 1] or thoughts  # not half a sentence
-    system, user, thoughts = (
-        re.sub(r"<(?=\||/?think)", "< ", text) for text in (system, user, thoughts)
-    )
+    thoughts = _without_marks(thoughts)
     return (
         f"<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user}<|im_end|>\n"
         f"<|im_start|>assistant\n<think>\n{thoughts}\n{ENOUGH}\n</think>\n\n"
@@ -277,8 +283,8 @@ def check(
 ) -> list[Finding]:
     """Return one finding for each description, in the same order.
 
-    `request` is all the person asked for in the task. If it is empty, or one of the two
-    texts of `tasks` that stand for none, the model isn't asked. `worked_in` is the folder
+    `request` is all the person asked for in the task. If it is empty, or `tasks`
+    says that there was none or that it was removed, the model isn't asked. `worked_in` is the folder
     the task worked in, in the same form as the paths, or "" if that isn't known.
 
     `progress` is called after each question to the model, in the same thread. If many
@@ -289,7 +295,8 @@ def check(
     it had judged by then counts, and the rest is `unsure`.
     """
     descriptions = list(descriptions)
-    if request.strip() in ("", NO_REQUEST, REMOVED_REQUEST):
+    # If one of several requests is gone, its work would look like nobody asked for it.
+    if request.strip() in ("", NO_REQUEST) or REMOVED_REQUEST in request:
         return _by_rules(descriptions, NOTHING_ASKED, worked_in)
     if not descriptions:
         return []

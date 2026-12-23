@@ -197,6 +197,7 @@ class _Window:
     def __init__(self, window: Any) -> None:
         self._window = window
         self._form: Any = None
+        self._handle = 0
         self._tray: Tray | None = None
         self.has_icon = False
 
@@ -205,6 +206,7 @@ class _Window:
         from System.Windows.Forms import CloseReason
 
         self._form = self._window.native
+        self._handle = self._form.Handle.ToInt64()
 
         # pywebview's own `closing` event doesn't say why, so this listens to the form.
         def closing(sender: Any, args: Any) -> None:
@@ -239,9 +241,10 @@ class _Window:
         self._post(lambda: self._form.Hide())
 
     def visible(self) -> bool:
-        from System.Windows.Forms import FormWindowState
-
-        return bool(self._form.Visible) and self._form.WindowState != FormWindowState.Minimized
+        # In front of all others. Behind another one, the person may see nothing of it.
+        user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        return user32.GetForegroundWindow() == self._handle
 
     def close(self) -> None:
         self._post(lambda: self._form.Close())
@@ -249,7 +252,7 @@ class _Window:
     def open_task(self, task_id: int) -> None:
         def work() -> None:
             with suppress(Exception):  # the window is going
-                self._window.evaluate_js(f"showTask({int(task_id)}); true")
+                self._window.evaluate_js(f"showFound({int(task_id)}); true")
 
         # It waits for the form's thread, so it must not run there.
         threading.Thread(target=work, daemon=True).start()
