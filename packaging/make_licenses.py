@@ -40,7 +40,7 @@ def text_of(package: Distribution) -> str:
 
 
 def python_license() -> str:
-    """The license of Python and of the libraries that come with it."""
+    """The license of Python itself."""
     for name in ("LICENSE.txt", "LICENSE"):
         for folder in (Path(sys.base_prefix), Path(sys.base_prefix) / "Lib"):
             if (folder / name).is_file():
@@ -53,6 +53,10 @@ def make(target: Path = TARGET) -> Path:
     parts = [
         ("Revocamen", (ROOT / "LICENSE.md").read_text(encoding="utf-8")),
         (f"Python {sys.version.split()[0]}", python_license()),
+        (
+            "Libraries inside Python, such as OpenSSL",
+            (EXTRA / "Python libraries.txt").read_text(encoding="utf-8"),
+        ),
         ("Microsoft WebView2", (EXTRA / "WebView2.txt").read_text(encoding="utf-8")),
     ]
     for name in PACKAGES:

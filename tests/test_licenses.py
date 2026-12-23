@@ -27,6 +27,16 @@ def test_a_part_without_a_text_stops_the_build(tmp_path: Path) -> None:
         make_licenses.text_of(distribution_in(tmp_path))
 
 
+def test_the_libraries_inside_python_have_their_texts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(make_licenses, "PACKAGES", ())  # not installed where the tests run
+    text = make_licenses.make(tmp_path / "licenses.txt").read_text(encoding="utf-8")
+    assert text.index("Revocamen Personal Use License") < text.index("PYTHON SOFTWARE FOUNDATION")
+    for name in ("OpenSSL", "expat", "libffi", "zlib", "libmpdec"):
+        assert name in text
+
+
 def distribution_in(folder: Path):
     from importlib.metadata import distributions
 

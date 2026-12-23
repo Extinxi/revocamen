@@ -15,6 +15,7 @@ Ideas and evidence that shaped Revocamen. No code was copied from these projects
 | Part | What it does | License |
 | --- | --- | --- |
 | [Python](https://www.python.org) | Runs the app | PSF |
+| OpenSSL, Expat, libffi, libmpdec and other libraries inside Python | Used by Python | Apache 2.0, MIT, BSD and others |
 | [pywebview](https://pywebview.flowrl.com) | The window | BSD 3-Clause |
 | [Python.NET](https://pythonnet.github.io) and clr_loader | Windows Forms from Python | MIT |
 | [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/) | Shows the pages in the window | Microsoft's BSD-style license |

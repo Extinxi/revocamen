@@ -21,7 +21,10 @@ ICON = str(ROOT / "docs" / "assets" / "raven.ico")
 
 
 def program(script, name, data, console):
-    parts = Analysis([str(ROOT / "packaging" / script)], pathex=[str(SOURCE)], datas=data)
+    parts = Analysis(
+        [str(ROOT / "packaging" / script)], pathex=[str(SOURCE)], datas=data,
+        excludes=["setuptools", "pkg_resources"],  # a tool of cffi that the app never uses
+    )
     exe = EXE(
         PYZ(parts.pure), parts.scripts, exclude_binaries=True, name=name, icon=ICON,
         console=console, upx=False, version=str(ROOT / "packaging" / "version.txt"),

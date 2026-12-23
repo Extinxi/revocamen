@@ -7,7 +7,7 @@ What was done, why, and what was learned. Newest first.
 - License: the owner wants people to use it for free, but not to sell it, repackage it or upload it as their own. MIT and other open source licenses allow all of that, so Revocamen has a license of its own, like VESTIGIUM. That makes it source-available, not open source.
 - The name was looked up on the web, GitHub, PyPI and npm. Nothing else is called Revocamen. That isn't a full trademark search.
 - The whole history was searched for private paths, names, keys and real files. Only invented keys in tests turned up.
-- The installer holds other people's libraries, and most of their licenses ask for the text to go along. Version 1.0.0 lacked it. The build now collects the texts, and stops if one is missing.
+- The installer holds other people's libraries, and most of their licenses ask for the text to go along. Version 1.0.0 lacked it. The build now collects the texts, and stops if one is missing. Looking through the installed folder showed two more gaps: the libraries inside Python, such as OpenSSL, had no texts, and a piece of setuptools came along for no reason.
 
 ## 2026-12-23: Version 1.0
 
