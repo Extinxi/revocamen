@@ -3,7 +3,7 @@ name: package
 on:
   push:
     branches: [main, "milestone-*", "release-*"]
-    paths: ["src/**", "packaging/**", ".github/workflows/package.yml"]
+    paths: ["src/**", "packaging/**", "docs/GUIDE.md", "docs/assets/**", ".github/workflows/package.yml"]
   workflow_dispatch:
 permissions:
   contents: read
