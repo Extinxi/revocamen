@@ -16,8 +16,8 @@ After an AI task, a person who isn't a developer can see what the AI did beyond 
 ## Parts
 
 ```
-AI tool ──hook or pasted request──▶ sessions ──▶ change set ──▶ checker ──▶ app window
-protected folders ──watcher + scan──▶ vault ─────────┘                        │
+AI tool ──hook or pasted request──▶ tasks ──▶ change set ──▶ checker ──▶ app window
+protected folders ──────scan──────▶ vault ────────┘                           │
         ▲                                                                     │
         └──────────────────────── restore ◀──────────────── the user clicks ──┘
 ```
@@ -26,8 +26,9 @@ protected folders ──watcher + scan──▶ vault ────────�
 |---|---|
 | `vault` | Stores file contents by SHA-256 and manifests in SQLite. Never reads or writes outside its own folder and the paths it is given. |
 | `scan` | Lists a protected folder without following junctions or symlinks, and hashes only files whose size or date changed. |
-| `watch` | Notices changes quickly. A scan at the start and end of each task is the source of truth, because watcher events can be dropped. |
-| `sessions` | Turns hook calls, or a request the user pastes, into a task with a start, an end and a request text. |
+| `tasks` | Turns hook calls, or a request the user pastes, into a task with a start, an end and a request text. Takes a snapshot of every protected folder at both ends. |
+| `hook` | The small program Claude Code starts. It takes the snapshots itself, so tasks are covered while the app is closed. |
+| `claude_code` | Adds our hooks to Claude Code's settings, and takes them out again. |
 | `changes` | Compares two manifests: created, edited, deleted, moved. |
 | `check` | Rules first, then the local model. Gives each change a label and a short reason. |
 | `restore` | Makes a plan, saves the current state, applies the plan and verifies hashes. |
@@ -41,6 +42,7 @@ protected folders ──watcher + scan──▶ vault ────────�
 - **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later. The vault refuses a folder that holds other files, because making it private would change who can open them.
 - **No admin rights in the first version.**
 - **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Goose is next: its hooks pass the request, tool, path and command in much the same way, and it runs local models. Whether they work on Windows still needs a test.
+- **No folder watcher for now.** Snapshots at the start and end of a task show every change. A watcher could only show them sooner, and it can drop events.
 - **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
 
 ## Checker
