@@ -185,7 +185,7 @@ class Bridge:
         Nothing else can end such a task now. It is closed like any other whose end was not
         seen: nothing is copied, and its changes run up to the next copy.
         """
-        with suppress(VaultError):  # then it is tried again at the next start
+        with suppress(VaultError, sqlite3.Error):  # it is tried again at the next start
             for task in self._tasks.list(MOST_TASKS):
                 if task.tool == PASTED and task.ending == "open":
                     self._tasks.end(task.id, "not seen")

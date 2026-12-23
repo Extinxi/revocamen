@@ -429,6 +429,16 @@ def test_old_pasted_requests(app: App) -> None:
     assert (app.root / "poem.txt").read_bytes() == b"roses"
 
 
+def test_the_app_opens_when_the_list_of_tasks_is_busy(
+    app: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(*_: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(module.Tasks, "list", busy)
+    Bridge(app.vault, app.settings, lambda: None)
+
+
 def test_connect_claude_code_and_take_it_out_again(app: App) -> None:
     before = b'{\n  "theme": "dark"\n}\n'
     write(app.settings, before)
