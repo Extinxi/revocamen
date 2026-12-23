@@ -2,4 +2,4 @@
 
 ## Unreleased
 
-- Design, milestones, project structure and logo sketch.
+- Design, milestones, project structure and logo.
