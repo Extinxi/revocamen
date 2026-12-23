@@ -558,14 +558,12 @@ def _any_holds(top: str, paths: list[str], sha256: str | None) -> bool:
 
 def _rules_for(want: _Want, saved: Mapping[str, Entry]) -> str | None:
     """The access rules for a file that is put back, or None if they are unknown. Rules
-    that somebody gave the file itself after the task are newer work, so they stay. If
-    only its folder's rules changed, the file never gets more open than it was saved."""
-    if want.moved_to and want.moved_to.rules is not None:
+    that somebody gave the file itself after the task are newer work, so they stay. In
+    every other case the file never gets more open than it was saved."""
+    if want.moved_to:
         moved = saved.get(path_key(want.moved_to.path))
-        if moved and moved.rules is not None:
-            by_hand = own_rules_differ(moved.rules, want.moved_to.rules)
-            by_folder = moved.rules != want.moved_to.rules and want.entry.rules is not None
-            if by_hand or (by_folder and not lets_in_more(moved.rules, want.entry.rules)):
+        if moved and moved.rules is not None and moved.rules != want.moved_to.rules:
+            if _rules_set_by_hand(moved, want.moved_to) or _no_more_open(moved, want.entry):
                 return moved.rules
     here = saved.get(want.key)
     if here is None or here.rules is None:
@@ -573,13 +571,26 @@ def _rules_for(want: _Want, saved: Mapping[str, Entry]) -> str | None:
     if want.after is None:  # the task had left no file here, so this one is newer
         newer = os.name == "nt" and has_own_rules(here.rules)
     else:
-        then = want.after.rules  # None if they couldn't be read, so nothing is known
-        newer = then is not None and own_rules_differ(here.rules, then)
-        if not newer and not want.swapped and want.entry.rules is not None:
-            # Somebody may have made it private during the task. If the task made it more
-            # open, that is undone.
-            newer = not lets_in_more(here.rules, want.entry.rules)
+        # Somebody may have made it private during the task. If the task made it more
+        # open, that is undone.
+        newer = _rules_set_by_hand(here, want.after) or (
+            not want.swapped and _no_more_open(here, want.entry)
+        )
     return here.rules if newer else want.entry.rules
+
+
+def _rules_set_by_hand(now: Entry, then: Entry) -> bool:
+    """Whether somebody gave this file other rules since. A program that saves by putting
+    a new file in place loses the old file's rules, but nobody chose that."""
+    assert now.rules is not None
+    same_file = now.file_id == then.file_id
+    return same_file and then.rules is not None and own_rules_differ(now.rules, then.rules)
+
+
+def _no_more_open(now: Entry, wanted: Entry) -> bool:
+    if now.rules is None or wanted.rules is None:
+        return False
+    return not lets_in_more(now.rules, wanted.rules)
 
 
 def _put_back(

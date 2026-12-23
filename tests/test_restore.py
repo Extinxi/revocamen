@@ -1532,3 +1532,25 @@ def test_an_older_file_edited_during_the_task_still_needs_a_yes(vault: Vault, ro
     after = vault.snapshot(root, excluded=["drafts"])
     (step,) = plan(vault, before, after).steps
     assert step.state == "conflict"
+
+
+@windows
+@pytest.mark.parametrize("moved", [True, False])
+def test_a_private_file_that_was_saved_again_since_does_not_come_back_open(
+    vault: Vault, root: Path, moved: bool
+) -> None:
+    set_rules(str(root), _everyone_but())
+    secret = write(root / "secret.txt", b"secret")
+    keep_to_owner(secret)
+    before = vault.snapshot(root)
+    left = root / "notes.txt" if moved else secret
+    if moved:
+        os.rename(secret, left)
+    else:
+        left.write_bytes(b"edited by the task")
+    after = vault.snapshot(root)
+    (root / "new.tmp").write_bytes(b"edited by the user")  # gets the folder's open rules
+    os.replace(root / "new.tmp", left)
+    apply(vault, plan(vault, before, after), overwrite=[] if moved else ["secret.txt"])
+    assert secret.read_bytes() == b"secret"
+    assert "WD)" not in vault_module._access_rules(str(secret))
