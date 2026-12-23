@@ -581,10 +581,12 @@ def _rules_for(want: _Want, saved: Mapping[str, Entry]) -> str | None:
 
 def _rules_set_by_hand(now: Entry, then: Entry) -> bool:
     """Whether somebody gave this file other rules since. A program that saves by putting
-    a new file in place loses the old file's rules, but nobody chose that."""
+    a new file in place loses the old file's rules, but nobody chose that. If the new file
+    has rules of its own, somebody did."""
     assert now.rules is not None
-    same_file = now.file_id == then.file_id
-    return same_file and then.rules is not None and own_rules_differ(now.rules, then.rules)
+    if then.rules is None or not own_rules_differ(now.rules, then.rules):
+        return False
+    return now.file_id == then.file_id or (os.name == "nt" and has_own_rules(now.rules))
 
 
 def _no_more_open(now: Entry, wanted: Entry) -> bool:

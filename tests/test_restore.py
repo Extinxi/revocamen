@@ -1554,3 +1554,25 @@ def test_a_private_file_that_was_saved_again_since_does_not_come_back_open(
     apply(vault, plan(vault, before, after), overwrite=[] if moved else ["secret.txt"])
     assert secret.read_bytes() == b"secret"
     assert "WD)" not in vault_module._access_rules(str(secret))
+
+
+@windows
+@pytest.mark.parametrize("moved", [True, False])
+def test_who_may_open_a_newly_saved_file_stays_as_its_owner_chose(
+    vault: Vault, root: Path, moved: bool
+) -> None:
+    set_rules(str(root), _everyone_but())
+    first = write(root / "plans.txt", b"plans")
+    before = vault.snapshot(root)
+    left = root / "notes.txt" if moved else first
+    if moved:
+        os.rename(first, left)
+    else:
+        left.write_bytes(b"edited by the task")
+    after = vault.snapshot(root)
+    (root / "new.tmp").write_bytes(b"edited by the user")
+    os.replace(root / "new.tmp", left)
+    set_rules(str(left), f"D:P(A;;FA;;;{user_name()})(A;;FR;;;BG)")  # and one more account
+    apply(vault, plan(vault, before, after), overwrite=[] if moved else ["plans.txt"])
+    assert first.read_bytes() == b"plans"
+    assert "WD)" not in vault_module._access_rules(str(first))
