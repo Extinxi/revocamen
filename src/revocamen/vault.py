@@ -62,6 +62,9 @@ else:
 # the start of a snapshot are not trusted by the next one.
 CLOCK_MARGIN_NS = 2_000_000_000
 
+# How often to try to open a saved copy that is locked, a twentieth of a second apart.
+OPEN_ATTEMPTS = 20
+
 # How long to wait for another restore or snapshot of the same folder, in seconds.
 WAIT = 60.0
 

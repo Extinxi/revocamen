@@ -5,6 +5,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -933,3 +934,15 @@ def test_ten_thousand_small_files(vault: Vault, root: Path) -> None:
 
     second = vault.snapshot(root)
     assert vault.entries(second) == entries
+
+
+@windows
+def test_a_copy_that_is_locked_for_a_moment_is_still_read(vault: Vault, root: Path) -> None:
+    write(root / "a.txt", b"one")
+    entry = vault.entries(vault.snapshot(root))["a.txt"]
+    with ThreadPoolExecutor(1) as other:
+        with locked(Path(vault._content_path(entry.sha256))):
+            reading = other.submit(vault.read, entry.sha256)
+            time.sleep(0.2)
+            assert not reading.done()
+        assert reading.result(10) == b"one"
