@@ -28,7 +28,7 @@ class Checks(Protocol):
     def _model_is_ready(self) -> bool: ...
     def _begin_check(self, task_id: int) -> tuple[int, str] | None: ...
     def _job_state(self, job_id: int) -> str: ...
-    def _not_asked(self, task_id: int, version: str) -> int: ...
+    def _to_tell(self, task_id: int, version: str) -> tuple[int, int]: ...
     def _stop_job(self, job_id: int) -> None: ...
 
 
@@ -38,13 +38,13 @@ class Watch:
     def __init__(
         self,
         checks: Checks,
-        on_found: Callable[[int, int], object],
+        on_found: Callable[[int, int, int], object],
         is_showing: Callable[[int], bool],
         every: float = EVERY,
         again_after: float = AGAIN_AFTER,
     ) -> None:
-        """`on_found` gets a task and its number of changes that nobody asked for, never 0.
-        It isn't called for a task that the person is looking at, which `is_showing` says.
+        """`on_found` gets a task, its number of changes that nobody asked for, and its number
+        of deleted or emptied files that the check is unsure about. Never 0 for both. It isn't called for a task that the person is looking at, which `is_showing` says.
         Both are called in the watch's own thread."""
         self._checks = checks
         self._on_found = on_found
@@ -104,9 +104,9 @@ class Watch:
             return False
         self._job = None
         if state == "done" and not self._stopping.is_set():
-            number = self._checks._not_asked(task_id, version)
-            if number > 0 and not self._is_showing(task_id):
-                self._on_found(task_id, number)
+            not_asked, unsure = self._checks._to_tell(task_id, version)
+            if not_asked + unsure > 0 and not self._is_showing(task_id):
+                self._on_found(task_id, not_asked, unsure)
         return True
 
     def _begin(self, key: Key) -> bool:

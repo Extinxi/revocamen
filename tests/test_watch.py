@@ -59,8 +59,8 @@ class Fake:
     def _job_state(self, job_id: int) -> str:
         return self.jobs[job_id]
 
-    def _not_asked(self, task_id: int, version: str) -> int:
-        return self.flags.get(task_id, 0)
+    def _to_tell(self, task_id: int, version: str) -> tuple[int, int]:
+        return self.flags.get(task_id, 0), 0
 
     def _stop_job(self, job_id: int) -> None:
         self.jobs[job_id] = "stopped"
@@ -73,8 +73,8 @@ class Fake:
 
 def watching(
     fake: Fake, showing: Callable[[int], bool] = lambda _: False, again_after: float = 0.0
-) -> tuple[Watch, list[tuple[int, int]]]:
-    found: list[tuple[int, int]] = []
+) -> tuple[Watch, list[tuple[int, int, int]]]:
+    found: list[tuple[int, int, int]] = []
     watch = Watch(fake, lambda *what: found.append(what), showing, 0.01, again_after)
     return watch, found
 
@@ -97,11 +97,11 @@ def test_one_at_a_time_and_the_next_one_after_it() -> None:
     assert fake.begun == [1] and found == []
     fake.finish()
     watch._round()
-    assert fake.begun == [1, 2] and found == [(1, 2)]
+    assert fake.begun == [1, 2] and found == [(1, 2, 0)]
     fake.finish()
     watch._round()
     watch._round()
-    assert fake.begun == [1, 2] and found == [(1, 2), (2, 1)]
+    assert fake.begun == [1, 2] and found == [(1, 2, 0), (2, 1, 0)]
 
 
 def test_the_model_is_missing_and_then_there() -> None:
@@ -163,7 +163,7 @@ def test_turned_off_and_busy() -> None:
     assert fake.jobs == ["running"]
     fake.finish()
     watch._round()
-    assert fake.begun == [1] and found == [(1, 1)]
+    assert fake.begun == [1] and found == [(1, 1, 0)]
 
 
 def test_a_person_who_is_faster_goes_first() -> None:
@@ -317,10 +317,75 @@ def test_a_notification_has_no_names_and_opens_the_task(app: App) -> None:
     screen.hide()
     click()
     assert screen.shown and screen.opened == [task]
-    assert app_module.found_words(2) == (
+    assert app_module.found_words(2, 0) == (
         "Changes you didn't ask for",
         "2 changes in the last task. Click to look at them.",
     )
+
+
+@pytest.mark.parametrize(
+    ("deleted", "emptied", "others", "title"),
+    [
+        (["doubt.txt"], [], [], "1 change to look at"),
+        ([], ["doubt.txt"], [], "1 change to look at"),
+        ([".env"], [], [], "1 change to look at"),  # its reason speaks of keys instead
+        (["doubt.txt"], [], ["extra.txt"], "A change you didn't ask for"),
+        ([], [], ["doubt.txt", "doubt-new.txt"], None),
+        (["a.txt"], [], [], None),  # the check says it was asked for
+    ],
+)
+def test_an_unsure_deletion_is_told_but_no_other_doubt(
+    app: App,
+    deleted: list[str],
+    emptied: list[str],
+    others: list[str],
+    title: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if ".env" in deleted:
+        ask = app.model.ask
+        monkeypatch.setattr(
+            app.model, "ask", lambda s, user, *rest: ask(s, user.replace(".env", "doubt"), *rest)
+        )
+    running, screen = run(app)
+    for name in {*deleted, *emptied, "doubt.txt", "a.txt"}:
+        (app.root / name).write_bytes(b"old")
+    app.protect()
+
+    def work() -> None:
+        for name in deleted:
+            (app.root / name).unlink()
+        for name in emptied:
+            (app.root / name).write_bytes(b"")
+        for name in others:
+            (app.root / name).write_bytes(b"new text")
+
+    task = app.run_task(work, "change a.txt")
+    job = running._watch._checks._begin_check(task)
+    assert job is not None
+    running._watch._job = (job[0], task, job[1])
+    until(lambda: not app.bridge._lanes())
+    running._watch._round()
+    assert app.get("task", task)["checked"]
+    assert [note[0] for note in screen.notes] == ([title] if title else [])
+    for note in screen.notes:
+        assert "doubt" not in note[1] and ".env" not in note[1]
+        assert "ask" not in note[1] or others
+
+
+def test_words_of_a_notification() -> None:
+    words = app_module.found_words
+    assert words(0, 1)[1].startswith("A file was deleted or emptied, and the check is unsure")
+    assert words(0, 3) == (
+        "3 changes to look at",
+        "3 files were deleted or emptied, and the check is unsure about them. "
+        "Click to look at them.",
+    )
+    assert words(1, 1) == (
+        "A change you didn't ask for",
+        "1 change in the last task, and 1 more to look at. Click to look at them.",
+    )
+    assert words(2, 3)[1] == "2 changes in the last task, and 3 more to look at. Click to look at them."
 
 
 def test_what_the_person_has_open(app: App) -> None:

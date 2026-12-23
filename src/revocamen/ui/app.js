@@ -231,7 +231,7 @@ async function model(again) {
 async function background() {
   const now = await call('choices');
   const lines = [
-    ['check_by_itself', 'Check new tasks by itself', 'When a task ends, the local model looks at its changes. You get a notification if there are some you didn’t ask for.'],
+    ['check_by_itself', 'Check new tasks by itself', 'When a task ends, the local model looks at its changes. You get a notification if there are some you didn’t ask for, or a deletion it is unsure about.'],
     ['stay_open', 'Keep running when I close the window', 'Revocamen goes on in the background. Quit it from the icon by the clock.'],
     ['start_with_windows', 'Start with Windows', 'It starts in the background when you sign in.'],
   ];

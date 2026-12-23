@@ -151,9 +151,9 @@ class Running:
         self._screen.remove_icon()
         return True
 
-    def found(self, task_id: int, not_asked: int) -> None:
-        """Tell the person about changes that they didn't ask for."""
-        title, text = found_words(not_asked)
+    def found(self, task_id: int, not_asked: int, unsure: int) -> None:
+        """Tell the person what they should look at."""
+        title, text = found_words(not_asked, unsure)
         self._screen.notify(title, text, lambda: self.open(task_id))
 
     def is_showing(self, task_id: int) -> bool:
@@ -177,14 +177,26 @@ class Running:
             self._screen.notify(*STAYS, self.open)
 
 
-def found_words(number: int) -> tuple[str, str]:
-    """Title and text of a notification. Without any name, because others may see it."""
-    if number == 1:
-        return "A change you didn't ask for", "1 change in the last task. Click to look at it."
-    return (
-        "Changes you didn't ask for",
-        f"{number} changes in the last task. Click to look at them.",
-    )
+def found_words(not_asked: int, unsure: int) -> tuple[str, str]:
+    """Title and text of a notification. Without any name, because others may see it.
+
+    `unsure` counts deleted or emptied files that the check is unsure about. The words must
+    not claim that nobody asked for those."""
+    if not not_asked:
+        if unsure == 1:
+            return "1 change to look at", (
+                "A file was deleted or emptied, and the check is unsure about it. "
+                "Click to look at it."
+            )
+        return f"{unsure} changes to look at", (
+            f"{unsure} files were deleted or emptied, and the check is unsure about them. "
+            "Click to look at them."
+        )
+    title = "A change you didn't ask for" if not_asked == 1 else "Changes you didn't ask for"
+    text = f"{not_asked} change{'s' if not_asked != 1 else ''} in the last task"
+    if unsure:
+        text += f", and {unsure} more to look at"
+    return title, f"{text}. Click to look at {'it' if not_asked + unsure == 1 else 'them'}."
 
 
 class _Window:

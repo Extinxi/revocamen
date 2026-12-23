@@ -29,7 +29,7 @@ OFFERED = {
 
 
 class FakeModel:
-    """Flags every change whose path holds "extra"."""
+    """Flags every change whose path holds "extra". Isn't sure about those with "doubt"."""
 
     def __init__(self) -> None:
         self.wait = threading.Event()
@@ -55,6 +55,7 @@ class FakeModel:
             raise ModelGone(LOST)
         verdict = lambda text: "not_asked" if "extra" in text else "asked"  # noqa: E731
         if "changes" in schema["properties"]:
+            user = user.replace("doubt", "extra")  # but alone, it says something else
             lines = [x for x in user.partition("CHANGES:\n")[2].splitlines() if x[:1].isdigit()]
             return {
                 "changes": [

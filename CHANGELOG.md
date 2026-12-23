@@ -5,7 +5,7 @@
 New since the first version:
 
 - New tasks are checked by themselves while the app runs, one at a time.
-- Closing the window keeps Revocamen running by the clock. A notification says when a change wasn't asked for.
+- Closing the window keeps Revocamen running by the clock. A notification says when a change wasn't asked for, or when a deletion is unsure.
 - Start with Windows, if you turn it on.
 - The list of tasks updates by itself. The Refresh button is gone.
 - Undo also removes the empty folders that a task made.

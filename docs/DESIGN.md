@@ -53,6 +53,7 @@ protected folders ──────scan──────▶ vault ────
 - **Old copies are never removed by themselves.** The person picks an age and sees what would go. The last 24 hours, the two newest copies of each folder, open tasks and restores from the last 30 days always stay.
 - **Clean-up waits until no restore or snapshot runs in any program**, and works in short steps so that a hook doesn't wait long.
 - **New tasks are checked by themselves, old ones never.** Only tasks that end while the app runs count, so opening the app doesn't start hours of work. A check by the person and work on files go first. If the model isn't ready, a task is tried three times and then left alone.
+- **A notification comes for changes that weren't asked for, and for unsure deletions.** A file that was deleted or emptied is what people most need to hear about, so doubt isn't silent there. The words then say "to look at", not that nobody asked. Other doubts stay silent.
 - **Closing the window hides it, and only Quit ends the app.** It says so the first time. The app never hides without an icon, and never ends while files are being saved or put back.
 - **Requests that changed nothing are left out, and their text goes.** The hook runs in every session, so most requests have nothing to do with a protected folder. Copies are still made, because only they show that nothing changed. The text stays for an hour, since another hook can make the tool work on after its end.
 - **Undo removes a folder only if the task made it and it is empty.** Its creation date must lie within the task, the copy from before must not list it, and it must not be a link. Windows itself refuses to remove a folder that holds anything. When in doubt, it stays.
@@ -100,7 +101,7 @@ File contents and paths are untrusted text and may contain instructions aimed at
 
 Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, extra data streams attached to a file, an edit that keeps a file's size and sets its old date back, and anything changed before the first copy finished.
 
-A request that changed nothing can go missing in three rare cases: Esc while the copy at the first end is still being made, a window closed after another hook refused the end, and a folder that was protected and unprotected again during the task. In a task from before version 1.0, undo leaves empty folders where they are.
+A request that changed nothing can go missing in three rare cases: Esc while the copy at the first end is still being made, a window closed after another hook refused the end, and a folder that was protected and unprotected again during the task. In a task from before version 1.0, undo leaves empty folders where they are. After the undo of a renamed folder, the empty folder with the new name stays, because a rename keeps the creation date.
 
 ## Open questions
 

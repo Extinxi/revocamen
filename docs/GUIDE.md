@@ -17,7 +17,7 @@ Revocamen saves your folders before and after an AI works in them. You see what 
 
 ## In the background
 
-- **Check new tasks by itself.** When a task ends, the local model looks at its changes, one task at a time. You get a notification only if something wasn't asked for. It never names a file or a request, because others may see your screen. Tasks from before Revocamen was started aren't checked by themselves.
+- **Check new tasks by itself.** When a task ends, the local model looks at its changes, one task at a time. You get a notification if something wasn't asked for, or if a file was deleted or emptied and the check is unsure about it. Other doubts are only shown on the page of the task. It never names a file or a request, because others may see your screen. Tasks from before Revocamen was started aren't checked by themselves.
 - **Keep running when I close the window.** The raven by the clock stays. Click it to open the window, or right-click and choose **Quit** to end Revocamen.
 - **Start with Windows.** Off until you turn it on. Revocamen then starts without a window when you sign in.
 
@@ -37,7 +37,7 @@ Your tasks are saved even when Revocamen isn't running. If the model isn't ready
 4. Read the plan. Nothing has happened yet. If you changed a file after the task, Revocamen asks before it replaces it.
 5. Press the undo button. Your files are saved once more first, so **Undo this undo** brings back what was there.
 
-Folders that the task made are removed too, if they are empty after the undo. A folder that was there before, or that holds anything at all, stays.
+Folders that the task made are removed too, if they are empty after the undo. A folder that was there before, or that holds anything at all, stays. If the task renamed a folder, the empty one with the new name stays too, because Windows still gives it the old date. You can delete it yourself.
 
 | Label | What it means |
 | --- | --- |

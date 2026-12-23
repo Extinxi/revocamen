@@ -669,9 +669,18 @@ class Bridge:
             return None
         return self._start_check(opened), opened.version
 
-    def _not_asked(self, task_id: int, version: str) -> int:
-        """How many changes nobody asked for, by the answers for this version."""
-        return _count(self._memory.answers(task_id, version), "not_asked") or 0
+    def _to_tell(self, task_id: int, version: str) -> tuple[int, int]:
+        """What a person must hear about after a check: the number of changes nobody asked
+        for, and of files that were deleted or emptied where the check is unsure."""
+        answers = self._memory.answers(task_id, version)
+        if answers is None:
+            return 0, 0
+        changes = [change for _, _, change in self._open(task_id, version).changes()]
+        lost = sum(
+            finding.label == "unsure" and (change.kind == "deleted" or _emptied(change))
+            for change, finding in zip(changes, answers, strict=True)
+        )
+        return _count(answers, "not_asked") or 0, lost
 
     def _job(self, job: Job) -> dict[str, Any]:
         state = job.state  # read first: once it isn't "running", the rest stays as it is
@@ -846,8 +855,12 @@ def _settled(task: Task) -> bool:
 
 def _light(change: Change) -> Description:
     """Enough for the rules, without reading any content."""
-    emptied = change.kind == "edited" and change.after is not None and change.after.size == 0
-    return Description(change.path, change.kind, (EMPTIED,) if emptied else (), "", change.old_path)
+    facts = (EMPTIED,) if _emptied(change) else ()
+    return Description(change.path, change.kind, facts, "", change.old_path)
+
+
+def _emptied(change: Change) -> bool:
+    return change.kind == "edited" and change.after is not None and change.after.size == 0
 
 
 def _request(task: Task) -> str:
