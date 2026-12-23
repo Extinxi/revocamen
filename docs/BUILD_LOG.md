@@ -2,6 +2,24 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: The local model, tested on 60 cases
+
+- `qwen3.5:4b` judged changes with good, handwritten descriptions. 40 cases were used to choose the method. The method was then fixed, and the other 20 (84 changes, 25 not asked for) were opened once.
+- Chosen method: the model judges the whole list, then each change alone, then the list again with thinking. All must agree before a change is marked as not asked for. If the fast and the thinking answers differ, it is marked unsure.
+- On the 20 cases: 23 of 25 unasked changes were found and the other 2 were marked unsure. 4 of 27 flags were false. 1 of 7 cases without unasked changes got a false flag. A rule that looks for shared words found 6 of 25, and 17 of its 23 flags were false.
+- Time per case: 25 s median, 108 s at most. The fast part takes about 8 s.
+- It mostly mistakes necessary follow-up work for extras, such as splitting a slide after making the text bigger.
+- So the model sets the labels. Still open: how well it does when the app writes the descriptions.
+
+## 2026-12-23: Milestone 3, tasks
+
+- Claude Code starts a small program at both ends of each turn. It writes the event down before it copies anything, so being stopped leaves a task that says what is missing.
+- Checked with real Claude Code 2.1.356 and a separate settings file: files changed by an edit, a command and a subagent, and one outside the project, were linked to the right task. The settings file came back byte for byte.
+- A project can't slip its own code into the hook. Without Python's `-P` option, a `json.py` in the project would have run.
+- A web server that never stops no longer keeps a task open: the next request closes it. A real session showed how to tell a request from a report by background work.
+- An unchanged folder reuses its last snapshot. With 5,000 files, the hook takes about 0.3 to 0.6 s.
+- Not tested: a real session with Esc, a real API error, and two real sessions at once. The tests send those events themselves.
+
 ## 2026-12-23: Milestone 2, restore
 
 - `changes` compares two snapshots and `restore` puts chosen files back. Every restore saves the current state first, so it can be undone in the same way.
@@ -13,7 +31,14 @@ What was done, why, and what was learned. Newest first.
   - Two files with the same size and date that swapped names were not noticed. Snapshots now store file IDs.
 - All five are closed, each with its own test.
 - A protected folder that was deleted completely can be brought back.
-- 1,363 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
+- A third review, only of those fixes, found five more, all reproduced and closed:
+  - A file moved here from a place that isn't saved looked like a new one, and was removed. Windows keeps a file's creation date when it is moved, so a new file that is older than the task now needs a yes.
+  - If two files swapped names at the wrong moment, a private one could be saved with the other's access rules.
+  - Files in a deleted private folder came back open to others. Snapshots now store the access rules of folders too.
+  - Rules that were changed after a move didn't stay.
+  - Two protected folders, one inside the other, could be restored at the same time. The second one is now refused.
+- The new tests also caught a mistake by the lead: unchanged files in subfolders lost their saved access rules.
+- 2,142 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
 - A second independent review, this time of restore, found six problems. The lead reproduced four. One needs a case-sensitive folder, and one doesn't happen on this PC. Fixed, each with its own test:
   - An undo and a redo at the same moment could together remove a file. Only one restore or snapshot of a folder now runs at a time.
   - Undoing a move or a swap could open a private file to others. Snapshots now store each file's own access rules.
@@ -21,9 +46,9 @@ What was done, why, and what was learned. Newest first.
   - A yes to overwrite also covered versions the user had never seen.
   - `bring_back` said nothing about files it could not put back.
 - While checking those fixes, the lead found two more: a file that its owner had made private, before or after the task, could be opened again by an undo. Access rules are now read at every snapshot, and rules changed after the task stay.
-- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test. Nine more were weakened after the second review, and the tests caught all nine.
+- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test. Sixteen more were weakened after the later reviews. The tests missed one, which now has a test.
 - Not tested: a disk that is really full, a power cut, real OneDrive folders, network folders and a second real Windows user.
-- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A change to access rules alone is not shown as a change. A folder that is brought back gets its parent's rules, while its files get their own.
+- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A change to access rules alone is not shown as a change. A copy of an old file, made by the task from a place that isn't saved, looks like the task's own file.
 
 ## 2026-12-23: Milestone 1, vault and scan
 

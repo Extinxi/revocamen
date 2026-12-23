@@ -244,7 +244,7 @@ elif step == "half the list on disk":
             self.execute("PRAGMA cache_size = 1")
             self.execute("PRAGMA cache_spill = 1")
             super().executemany(sql, list(rows) + [
-                (99, b"%d" % n * 50, 0, "0", "0", "0", "") for n in range(2000)
+                (99, b"%d" % n * 50, 0, "0", "0", "0", "", "0") for n in range(2000)
             ])
             os._exit(9)
     Vault._connect = lambda self: sqlite3.connect(self._db, factory=Dying)
@@ -402,14 +402,14 @@ def test_copy_to_keeps_access_rules_and_sets_them_before_any_content(
     icacls(str(folder), "/grant", f"*{EVERY_USER}:(OI)(CI)R")
     keep_to_owner(target)
     rules = access_rules(target, tmp_path)
-    keep_rules = vault_module._keep_rules
+    keep_rules = vault_module.keep_rules
     sizes: list[int] = []
 
     def keep_and_look(source: str, new: str) -> None:
         keep_rules(source, new)
         sizes.append(os.path.getsize(new))
 
-    monkeypatch.setattr(vault_module, "_keep_rules", keep_and_look)
+    monkeypatch.setattr(vault_module, "keep_rules", keep_and_look)
     vault.copy_to(sha(b"saved"), target)
     vault.copy_to(sha(b"saved"), folder / "named.txt", rules_from=target)
     vault.copy_to(sha(b"saved"), folder / "usual.txt")
@@ -426,14 +426,14 @@ def test_saved_access_rules_are_set_before_any_content(
 ) -> None:
     keep_to_owner(write(root / "a.txt", b"saved"))
     entry = vault.entries(vault.snapshot(root))["a.txt"]
-    set_rules = vault_module._set_rules
+    set_rules = vault_module.set_rules
     sizes: list[int] = []
 
     def set_and_look(target: str, rules: str) -> None:
         set_rules(target, rules)
         sizes.append(os.path.getsize(target))
 
-    monkeypatch.setattr(vault_module, "_set_rules", set_and_look)
+    monkeypatch.setattr(vault_module, "set_rules", set_and_look)
     vault.copy_to(entry.sha256, tmp_path / "copy.txt", rules=entry.rules)
     assert sizes == [0]
     assert access_rules(tmp_path / "copy.txt", tmp_path) == access_rules(
@@ -470,7 +470,9 @@ def test_only_access_rules_of_a_files_own_are_saved_and_never_old_ones(
     icacls(str(write(root / "shared.txt", b"three")), "/grant", f"*{EVERY_USER}:R")
     first = vault.entries(vault.snapshot(root))
     assert first["usual.txt"].rules == ""
-    assert first["private.txt"].rules == f"D:P(A;;FA;;;{user_name()})"
+    private = first["private.txt"].rules
+    assert private is not None  # GitHub's machine adds rules for its own administrators
+    assert private.startswith(f"D:P(A;;FA;;;{user_name()})") and "BU" not in private
     assert first["shared.txt"].rules == "D:(A;;FR;;;BU)"
 
     def fail(*_: object) -> None:
@@ -483,6 +485,40 @@ def test_only_access_rules_of_a_files_own_are_saved_and_never_old_ones(
     assert second["usual.txt"].rules == first["private.txt"].rules
     assert second["private.txt"].rules == first["private.txt"].rules
     assert second["shared.txt"].rules == first["shared.txt"].rules
+
+
+def test_unchanged_files_in_folders_stay_in_the_list(vault: Vault, root: Path) -> None:
+    write(root / "a" / "b" / "deep.txt", b"one")
+    first, second = vault.snapshot(root), vault.snapshot(root)
+    assert vault.skipped(second) == {}
+    entry = vault.entries(second)["a/b/deep.txt"]
+    assert entry == vault.entries(first)["a/b/deep.txt"]
+    assert entry.rules is not None and entry.rules == vault.entries(first)["a/b/deep.txt"].rules
+    assert None not in vault.folder_rules(second).values()
+
+
+@windows
+def test_rules_of_another_file_are_never_saved_with_a_private_one(
+    vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keep_to_owner(write(root / "private.txt", b"a secret"))
+    write(root / "shared.txt", b"for everyone")
+    vault.snapshot(root)
+    scan = vault_module.scan_with
+
+    def scan_then_swap(*arguments, **options):
+        found = scan(*arguments, **options)
+        os.rename(root / "private.txt", root / "x")
+        os.rename(root / "shared.txt", root / "private.txt")
+        os.rename(root / "x", root / "shared.txt")
+        return found
+
+    monkeypatch.setattr(vault_module, "scan_with", scan_then_swap)
+    snapshot = vault.snapshot(root)
+    found = vault.entries(snapshot)
+    assert contents(vault, snapshot)["shared.txt"] == b"a secret"
+    assert found["shared.txt"].rules and "D:P" in found["shared.txt"].rules
+    assert found["private.txt"].rules == ""
 
 
 def test_access_rules_do_not_count_when_entries_are_compared() -> None:
@@ -565,13 +601,13 @@ def test_open_vault_folder_is_made_private(
 
 @windows
 @pytest.mark.parametrize(
-    "part", ["objects", "incoming", "locks", "vault.db", "vault.db-journal"]
+    "part", ["objects", "incoming", "locks", "vault.db", "vault.db-journal", "tasks.db"]
 )
 def test_open_part_of_the_vault_is_made_private(
     vault: Vault, root: Path, tmp_path: Path, part: str
 ) -> None:
     folder = tmp_path / "vault"
-    if part == "vault.db-journal":
+    if part in ("vault.db-journal", "tasks.db"):
         (folder / part).write_bytes(b"")
     everything = "(OI)(CI)" if (folder / part).is_dir() else ""
     icacls(str(folder / part), "/grant", f"*{EVERY_USER}:{everything}R")

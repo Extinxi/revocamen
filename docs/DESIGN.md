@@ -44,6 +44,10 @@ protected folders ──────scan──────▶ vault ────
 - **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Goose is next: its hooks pass the request, tool, path and command in much the same way, and it runs local models. Whether they work on Windows still needs a test.
 - **No folder watcher for now.** Snapshots at the start and end of a task show every change. A watcher could only show them sooner, and it can drop events.
 - **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
+- **The model sets the labels, and the rules guard it.** On 20 cases it had never seen, no unasked change got past it as fine, and 4 of its 27 flags were false. See the [build log](BUILD_LOG.md).
+- **One restore or snapshot of a folder at a time**, across programs. A protected folder can't lie inside another.
+- **Access rules are saved with files and folders**, so that undo never opens a private file to others. Rules changed after the task stay.
+- **A new file that is older than the task needs a yes before undo removes it.** It was probably moved in from a place that isn't saved.
 
 ## Checker
 
@@ -54,6 +58,8 @@ Input: the request, plus for each change its path, kind, and a short diff or fil
 - `evidence`: words from the request or lines from the change
 
 A reason that quotes evidence that isn't there turns the label into `unsure`. Deletions that aren't clearly asked for are always shown at the top, whatever the model says.
+
+The model judges the list as a whole, each change alone, and the list again with thinking. Disagreement gives `unsure`.
 
 File contents and paths are untrusted text and may contain instructions aimed at the model. That is why the model has no tools and its output can only set a label.
 
@@ -79,6 +85,6 @@ Not covered: online databases, cloud services, sent messages, unprotected folder
 
 ## Open questions
 
-- Is a 4-billion-parameter model good enough for the checker? A 60-case test decides whether the model labels changes or only explains the rules' labels.
+- Does the checker do as well when the app describes the changes itself? The 60-case test used handwritten descriptions.
 - How do OneDrive folders behave when files are restored?
 - What storage limit suits normal use?

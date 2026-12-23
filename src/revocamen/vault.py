@@ -6,6 +6,7 @@ show an unfinished snapshot, or store anything in a folder other users can open.
 
 Layout of the vault folder:
     vault.db            snapshots, their files and what was skipped
+    tasks.db            requests and protected folders, see `revocamen.tasks`
     objects/ab/abcd...  one file per content, named by its hash
     incoming/           copies in progress; nothing here is ever read
     locks/              one empty file per protected folder, see `Vault.hold`
@@ -36,10 +37,14 @@ from revocamen.scan import (
     CannotRead,
     Entry,
     FileChanged,
+    ScanResult,
+    identity,
     is_link,
     long_path,
+    make_entry,
     plain_path,
     read_once,
+    read_with_retries,
     real_path,
     scan_with,
 )
@@ -59,17 +64,23 @@ WAIT = 60.0
 SYSTEM_SID = "S-1-5-18"
 
 FOLDERS = {"objects", "incoming", "locks"}
-# SQLite makes the last three beside the list while it is in use.
-DATABASE_FILES = {"vault.db", "vault.db-journal", "vault.db-wal", "vault.db-shm"}
+# The list of snapshots, and the list of tasks from `tasks`. SQLite makes the other files
+# beside them while they are in use.
+DATABASE_FILES = {
+    name + ending
+    for name in ("vault.db", "tasks.db")
+    for ending in ("", "-journal", "-wal", "-shm")
+}
 
 # Marks a vault.db as ours. The bytes spell "Revo".
 APPLICATION_ID = 0x5265766F
-TABLES = {"snapshots", "files", "skipped"}
+TABLES = {"snapshots", "files", "folders", "skipped"}
 
 # Paths are stored as bytes because Windows allows names that aren't valid text.
 # Dates and file IDs are stored as text because they can be too large for SQLite.
 # `root` is for showing, `root_key` for finding the folder whatever its letter case.
 # `rules` is empty for a file that only inherits, and NULL if they couldn't be read.
+# `folders` holds only folders with rules of their own, or whose rules couldn't be read.
 # All in one transaction, so that a crash leaves either nothing or a whole list.
 SCHEMA = f"""
 BEGIN IMMEDIATE;
@@ -88,6 +99,13 @@ CREATE TABLE IF NOT EXISTS files (
     mtime_ns TEXT NOT NULL,
     sha256 TEXT NOT NULL,
     file_id TEXT NOT NULL,
+    rules TEXT,
+    born_ns TEXT,
+    PRIMARY KEY (snapshot_id, path)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS folders (
+    snapshot_id INTEGER NOT NULL,
+    path BLOB NOT NULL,
     rules TEXT,
     PRIMARY KEY (snapshot_id, path)
 ) WITHOUT ROWID;
@@ -141,6 +159,12 @@ class Vault:
             if db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
                 db.executescript(SCHEMA)
 
+    @property
+    def folder(self) -> Path:
+        """The vault's own folder, with links resolved, in the form people know. A file
+        made in it is as private as the vault. Never fails."""
+        return Path(plain_path(self._folder))
+
     @contextmanager
     def hold(self, root: Path | str, wait: float = WAIT) -> Iterator[None]:
         """Keep other restores and snapshots of the protected folder `root` waiting.
@@ -148,7 +172,8 @@ class Vault:
         For use in a `with` statement. It counts for every program that uses this vault,
         and ends when the block does or the process dies. The same thread may hold a
         folder again through the same Vault object, so a restore can take snapshots.
-        Other folders are not affected. `root` must have its links resolved, but the
+        Other folders are not affected, not even one inside `root`. That is why `Tasks`
+        never protects a folder inside another. `root` must have its links resolved, but the
         folder doesn't have to exist.
 
         Raises VaultError if another one is still running after `wait` seconds, and
@@ -177,6 +202,7 @@ class Vault:
         max_file_bytes: int | None = None,
         reread: Collection[str] = (),
         wait: float = WAIT,
+        reuse_last: bool = False,
     ) -> int:
         """Copy what is new or changed under `root` and return the snapshot's id.
 
@@ -185,6 +211,9 @@ class Vault:
         relative to `root`, are read and copied even if their size and date are known.
         The access rules that each file has now are saved too, also for a file that
         needn't be read.
+
+        With `reuse_last`, the id of the last snapshot of this folder is returned if a
+        new one would say exactly the same, note included.
 
         Raises VaultError if the vault and `root` overlap, a copy can't be put in place,
         or another restore or snapshot of `root` is still running after `wait` seconds.
@@ -201,7 +230,7 @@ class Vault:
             # It may have been swapped for a link during the wait.
             if os.path.normcase(real_path(top)) != os.path.normcase(top):
                 raise VaultError("The protected folder is now a link to another place.")
-            return self._snapshot(top, note, excluded, max_file_bytes, reread)
+            return self._snapshot(top, note, excluded, max_file_bytes, reread, reuse_last)
 
     def _snapshot(
         self,
@@ -210,6 +239,7 @@ class Vault:
         excluded: Collection[str],
         max_file_bytes: int | None,
         reread: Collection[str],
+        reuse_last: bool,
     ) -> int:
         started_ns = time.time_ns()
         key = os.fsencode(os.path.normcase(top))
@@ -220,7 +250,14 @@ class Vault:
             if os.path.normcase(path) not in again
         }
         result = scan_with(self._store, top, trusted, excluded, max_file_bytes)
-        entries = _with_rules_of_today(top, result.entries, trusted)
+        entries, skipped = self._with_rules_of_today(top, result, trusted)
+        with ThreadPoolExecutor(WORKERS) as pool:
+            rules = pool.map(lambda path: _saved_rules(_full_path(top, path)), result.folders)
+            folders = {path: now for path, now in zip(result.folders, rules) if now != ""}
+        if reuse_last:
+            last_id = self._same_as_last(key, note, entries, folders, skipped, started_ns)
+            if last_id is not None:
+                return last_id
 
         # Every content file is in place by now. This one transaction makes the
         # snapshot exist, so a crash before the commit leaves no trace of it.
@@ -231,7 +268,7 @@ class Vault:
             ).lastrowid
             assert snapshot_id is not None
             db.executemany(
-                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         snapshot_id,
@@ -241,6 +278,7 @@ class Vault:
                         e.sha256,
                         str(e.file_id),
                         e.rules,
+                        None if e.born_ns is None else str(e.born_ns),
                     )
                     for e in entries.values()
                 ],
@@ -249,8 +287,12 @@ class Vault:
                 "INSERT INTO skipped VALUES (?, ?, ?)",
                 [
                     (snapshot_id, os.fsencode(path), reason)
-                    for path, reason in result.skipped.items()
+                    for path, reason in skipped.items()
                 ],
+            )
+            db.executemany(
+                "INSERT INTO folders VALUES (?, ?, ?)",
+                [(snapshot_id, os.fsencode(path), now) for path, now in folders.items()],
             )
         return snapshot_id
 
@@ -269,18 +311,45 @@ class Vault:
             raise _no_snapshot(snapshot_id)
         return Path(os.fsdecode(row[0]))
 
+    def about(self, snapshot_id: int) -> tuple[int, str]:
+        """Return when a snapshot was started, in nanoseconds since 1970, and its note.
+
+        Raises VaultError if there is no such snapshot.
+        """
+        with closing(self._connect()) as db:
+            row = db.execute(
+                "SELECT started_ns, note FROM snapshots WHERE id = ?", (snapshot_id,)
+            ).fetchone()
+        if row is None:
+            raise _no_snapshot(snapshot_id)
+        return row
+
+    def folder_rules(self, snapshot_id: int) -> dict[str, str | None]:
+        """Return the access rules of the folders that had any of their own, by path, in
+        the form of `Entry.rules`. "" stands for the protected folder itself, and None
+        for rules that couldn't be read.
+
+        Raises VaultError if there is no such snapshot.
+        """
+        rows = self._rows("SELECT path, rules FROM folders", snapshot_id)
+        return {os.fsdecode(path): rules for path, rules in rows}
+
     def entries(self, snapshot_id: int) -> dict[str, Entry]:
         """Return the files saved in a snapshot, by path.
 
         Raises VaultError if there is no such snapshot, never an empty answer.
         """
         rows = self._rows(
-            "SELECT path, size, mtime_ns, sha256, file_id, rules FROM files", snapshot_id
+            "SELECT path, size, mtime_ns, sha256, file_id, rules, born_ns FROM files",
+            snapshot_id,
         )
         found = (
-            Entry(os.fsdecode(path), size, int(date), sha256, int(file_id), rules)
-            for path, size, date, sha256, file_id, rules in rows
-        )
+            Entry(
+                os.fsdecode(path), size, int(date), sha256, int(file_id), rules,
+                None if born is None else int(born),
+            )
+            for path, size, date, sha256, file_id, rules, born in rows
+        )  # fmt: skip
         return {entry.path: entry for entry in found}
 
     def skipped(self, snapshot_id: int) -> dict[str, str]:
@@ -343,9 +412,9 @@ class Vault:
         try:
             with self._open(sha256) as source, open(temp, "xb") as out:
                 if rules:
-                    _set_rules(temp, rules)
+                    set_rules(temp, rules)
                 else:
-                    _keep_rules(example, temp)
+                    keep_rules(example, temp)
                 while chunk := source.read(CHUNK):
                     digest.update(chunk)
                     out.write(chunk)
@@ -366,6 +435,77 @@ class Vault:
                 # An empty answer would read as "every file was deleted".
                 raise _no_snapshot(snapshot_id)
             return db.execute(f"{select} WHERE snapshot_id = ?", (snapshot_id,)).fetchall()
+
+    def _same_as_last(
+        self,
+        key: bytes,
+        note: str,
+        entries: dict[str, Entry],
+        folders: dict[str, str | None],
+        skipped: dict[str, str],
+        started_ns: int,
+    ) -> int | None:
+        """The last snapshot of this folder if it says exactly the same."""
+        with closing(self._connect()) as db:
+            last = db.execute(
+                "SELECT id, note FROM snapshots WHERE root_key = ? ORDER BY id DESC LIMIT 1",
+                (key,),
+            ).fetchone()
+        if last is None or last[1] != note:
+            return None
+        snapshot_id = last[0]
+        known = self.entries(snapshot_id)
+        if known != entries or self.skipped(snapshot_id) != skipped:
+            return None
+        if self.folder_rules(snapshot_id) != folders:
+            return None
+        # "!=" doesn't look at these two. With an old file ID in the list, that file would
+        # be read again every time. With old rules, a restore could open a private file.
+        if any(
+            (known[path].file_id, known[path].rules) != (entry.file_id, entry.rules)
+            for path, entry in entries.items()
+        ):
+            return None
+        # The files were just found to be the same, so their dates can be trusted as if
+        # this were a new snapshot. Without this, files that were new when the snapshot
+        # was made would be read and copied again every time.
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "UPDATE snapshots SET started_ns = MAX(started_ns, ?) WHERE id = ?",
+                (started_ns, snapshot_id),
+            )
+        return snapshot_id
+
+    def _with_rules_of_today(
+        self, top: str, result: ScanResult, trusted: dict[str, Entry]
+    ) -> tuple[dict[str, Entry], dict[str, str]]:
+        """The entries with the access rules that the files have now, and what was skipped.
+
+        Changing the rules changes no date, so nothing else shows it. With old rules in
+        the list, a restore could open a file that its owner has made private since.
+        """
+        entries, skipped = dict(result.entries), dict(result.skipped)
+
+        def rules_of_today(path: str) -> Entry | str:
+            full = _full_path(top, path)
+            rules = _saved_rules(full)
+            entry = entries[path]
+            # The rules were read by name, so make sure it is still the same file.
+            with suppress(OSError):
+                if identity(os.lstat(full)) == (entry.file_id, entry.size, entry.mtime_ns):
+                    return replace(entry, rules=rules)
+            found = read_with_retries(self._store, full)
+            return found if isinstance(found, str) else make_entry(path, *found)
+
+        unread = [path for path, entry in entries.items() if trusted.get(path) is entry]
+        with ThreadPoolExecutor(WORKERS) as pool:
+            for path, found in zip(unread, pool.map(rules_of_today, unread)):
+                if isinstance(found, str):
+                    del entries[path]
+                    skipped[path] = found
+                else:
+                    entries[path] = found
+        return entries, skipped
 
     def _trusted(self, key: bytes) -> dict[str, Entry]:
         """Files from the last snapshot of this folder that needn't be read again
@@ -419,9 +559,7 @@ class Vault:
                 named = os.lstat(path)
             except OSError as error:
                 raise FileChanged from error
-            if (named.st_ino, named.st_size, named.st_mtime_ns) != (
-                info.st_ino, info.st_size, info.st_mtime_ns,
-            ):  # fmt: skip
+            if identity(named) != identity(info):
                 raise FileChanged
             self._publish(temp, sha256)
             return sha256, info, rules
@@ -561,8 +699,8 @@ def _is_our_list(database: str) -> bool:
             mark = db.execute("PRAGMA application_id").fetchone()[0]
             rows = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
             tables = {name for (name,) in rows}
-            # Fails for a list made before this column was added.
-            db.execute("SELECT rules FROM files LIMIT 0")
+            # Fails for a list made before these columns were added.
+            db.execute("SELECT rules, born_ns FROM files LIMIT 0")
     except sqlite3.Error:
         return False
     return mark == APPLICATION_ID and tables >= TABLES
@@ -640,24 +778,13 @@ def _refuse_links_inside(folder: str) -> None:
                     waiting.append(item.path)
 
 
-def _with_rules_of_today(
-    top: str, entries: dict[str, Entry], trusted: dict[str, Entry]
-) -> dict[str, Entry]:
-    """Read the access rules of the files that weren't read again.
-
-    Changing them changes no date, so nothing else shows it. With old rules in the list,
-    a restore could open a file that its owner has made private since.
-    """
-    unread = [path for path, entry in entries.items() if trusted.get(path) is entry]
-    with ThreadPoolExecutor(WORKERS) as pool:
-        rules = pool.map(lambda path: _saved_rules(os.path.join(top, path)), unread)
-        return entries | {
-            path: replace(entries[path], rules=now) for path, now in zip(unread, rules)
-        }
+def _full_path(top: str, path: str) -> str:
+    # Windows takes a long_path literally, so "/" doesn't work in it.
+    return os.path.join(top, *path.split("/")) if path else top
 
 
 def _saved_rules(path: str) -> str | None:
-    """A file's own access rules as text for the vault: "" if it only has those of its
+    """A file's or folder's own access rules as text for the vault: "" if it only has those of its
     folder, or None if they can't be read. On other systems, the file mode."""
     if os.name != "nt":
         try:
@@ -673,8 +800,8 @@ def _saved_rules(path: str) -> str | None:
     return "D:" + "P" * protected + "".join(f"({rule})" for rule in granted)
 
 
-def _set_rules(target: str, rules: str) -> None:
-    """Give the file `target` access rules from `_saved_rules`, and read them back.
+def set_rules(target: str, rules: str) -> None:
+    """Give the file or folder `target` access rules from an Entry or `folder_rules`, and read them back.
     Raises VaultError if that fails."""
     if os.name != "nt":
         try:
@@ -714,7 +841,7 @@ def _set_rules(target: str, rules: str) -> None:
         raise _rules_not_set()
 
 
-def _keep_rules(source: str, target: str) -> None:
+def keep_rules(source: str, target: str) -> None:
     """Give the file `target` the access rules of the file `source`, if there is one
     and it has any of its own. Raises VaultError if that fails."""
     try:
@@ -727,7 +854,7 @@ def _keep_rules(source: str, target: str) -> None:
     if rules is None:
         raise _rules_not_set()
     if rules:
-        _set_rules(target, rules)
+        set_rules(target, rules)
 
 
 def _own_rules(rules: str) -> tuple[bool, list[str]]:

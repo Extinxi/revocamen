@@ -10,7 +10,7 @@ import os
 import sqlite3
 import stat
 import time
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -40,12 +40,18 @@ from revocamen.scan import (
     read_once,
     real_path,
 )
-from revocamen.vault import WAIT, Vault, VaultError
+from revocamen.vault import WAIT, Vault, VaultError, set_rules
 
 CHANGED_REASON = "It changed after it was last checked, so it was left alone"
 FULL_REASON = "The disk was full before its turn came"
 SWAP_REASON = "A file and a folder have swapped places here, so both were left alone"
 UNSAVED_REASON = "It may be a file that could not be saved before the task"
+OLDER_REASON = "It is older than the task, so it may be a file of yours that was moved here"
+FOLDER_RULES_REASON = "The access rules of its folder were never saved"
+
+# Notes of the snapshots that a restore makes.
+BEFORE_NOTE = "Before a restore"
+AFTER_NOTE = "After a restore"
 
 # Not every "disk full" code from Windows is translated to ENOSPC.
 FULL_ERRNO = {errno.ENOSPC, errno.EDQUOT}
@@ -102,7 +108,8 @@ class _Want:
     action: Action
     entry: Entry
     after: Entry | None
-    unsure: bool = False  # it may be older than the task, see `_lost_sight_of`
+    unsure: str = ""  # why a removal needs a yes even if nothing has changed
+    moved_to: Entry | None = None  # where the task left the file that was here
 
     @property
     def key(self) -> str:
@@ -137,8 +144,9 @@ def plan(
     move, give both its old and its new path. Unknown paths never get a step; `compare`
     lists them.
 
-    If something that `before_id` skipped is no longer there in `after_id`, the task may
-    have moved it, and it would look like a new file. Every removal is then a conflict.
+    A new file that is older than the task is a conflict: the task may have moved it here
+    from a place that isn't saved. If something that `before_id` skipped is no longer
+    there in `after_id`, every removal is one, for the same reason.
 
     Raises VaultError if a snapshot doesn't exist, the snapshots are of different
     folders, a chosen path has no known change, or the folder has become a link to
@@ -189,7 +197,8 @@ def apply(
 
     A file that is put back gets the first of these: the access rules saved with it, the
     rules of its own that the file in its place has now, the rules of its folder. Rules
-    that were changed after the task are newer, and stay.
+    that were changed after the task are newer, and stay, also on a file that the task
+    had moved. A folder that is made again gets the rules saved with it.
 
     No other restore or snapshot of the folder can run until this one is finished.
 
@@ -222,8 +231,9 @@ def _apply(vault: Vault, plan: Plan, overwrite: Collection[str]) -> Report:
     # too keeps large ignored folders from being copied by every restore.
     left_out = list(vault.skipped(plan.after_id))
     paths = [want.entry.path for want in wants]
-    point = vault.snapshot(Path(top), "Before a restore", left_out, reread=paths)
+    point = vault.snapshot(Path(top), BEFORE_NOTE, left_out, reread=paths)
 
+    folder_rules = {path_key(p): r for p, r in vault.folder_rules(plan.before_id).items()}
     results: dict[_Want, FileResult] = {}
     agreed = {path_key(path) for path in overwrite}
     saved = _judge_all(vault, point, wants, seen, agreed, results)
@@ -247,7 +257,8 @@ def _apply(vault: Vault, plan: Plan, overwrite: Collection[str]) -> Report:
             return
         try:
             if want.action == "write":
-                status, reason = "restored", _put_back(vault, top, want, saved.get(want.key))
+                reason = _put_back(vault, top, want, saved, folder_rules)
+                status = "restored"
             else:
                 _take_away(top, path, saved.get(want.key))
                 status, reason = "removed", ""
@@ -297,7 +308,7 @@ def _apply(vault: Vault, plan: Plan, overwrite: Collection[str]) -> Report:
     finished: int | None = None
     # The files are already changed, so the results must be returned whatever happens.
     with suppress(VaultError, OSError, sqlite3.Error):
-        finished = vault.snapshot(Path(top), "After a restore", left_out, reread=paths)
+        finished = vault.snapshot(Path(top), AFTER_NOTE, left_out, reread=paths)
     return Report(point, finished, [results[want] for want in wants])
 
 
@@ -308,7 +319,7 @@ def bring_back(vault: Vault, before_id: int, wait: float = WAIT) -> Report:
     there. Those that can't be put back, because two names differ only in letter case,
     are `failed`; the vault still has them. Files that the snapshot skipped were never
     saved; `vault.skipped(before_id)` lists them. The files get the access rules saved
-    with them, but the folder itself gets those of its parent.
+    with them, and so do the folders.
 
     Raises VaultError if the folder exists, its parent is missing, a folder on the way
     is now a link to another place, a saved copy is missing or damaged, or another
@@ -353,7 +364,7 @@ def _bring_back(vault: Vault, before_id: int, top: str) -> Report:
         assert sha256 is not None
         vault.check(sha256)
 
-    os.mkdir(top)
+    make_folder(top, vault.folder_rules(before_id).get("") or "")
     try:
         empty = vault.snapshot(Path(top), "Before a folder is brought back")
         unknown = compare(vault, before_id, empty).unknown
@@ -390,14 +401,24 @@ def _wanted(vault: Vault, before_id: int, after_id: int) -> list[_Want]:
     writes: list[_Want] = []
     removals: list[_Want] = []
     changes = compare(vault, before_id, after_id).changes
-    unsure = _lost_sight_of(vault, before_id, after_id)
+    lost = UNSAVED_REASON if _lost_sight_of(vault, before_id, after_id) else ""
+    started_ns, note = vault.about(before_id)
+    saved_files = {entry.file_id for entry in vault.entries(before_id).values()}
     for change in changes:
         before, after = change.before, change.after
         same_file = before and after and path_key(before.path) == path_key(after.path)
         if before:
-            writes.append(_Want("write", before, after if same_file else None))
+            in_place, moved_to = (after, None) if same_file else (None, after)
+            writes.append(_Want("write", before, in_place, moved_to=moved_to))
         if after and not same_file:
-            removals.append(_Want("remove", after, after, unsure))
+            # A new file that is older than the task was moved here from a place that
+            # isn't saved, unless its ID shows that it was saved under another name.
+            # Files that a restore put back don't count: Windows gives a file the old
+            # date if one with its name was there seconds before.
+            older = after.born_ns is not None and after.born_ns < started_ns
+            older = older and before is None and after.file_id not in saved_files
+            older = older and note != BEFORE_NOTE
+            removals.append(_Want("remove", after, after, OLDER_REASON if older else lost))
     return [
         *sorted(writes, key=lambda want: want.entry.path),
         *sorted(removals, key=lambda want: want.entry.path),
@@ -433,7 +454,7 @@ def _judge(want: _Want, now: Entry | None) -> tuple[State, str]:
         if now.sha256 != entry.sha256:
             return "conflict", "It was changed after the task"
         if want.unsure:
-            return "conflict", UNSAVED_REASON
+            return "conflict", want.unsure
         return "ready", ""
 
     if now is not None and now.sha256 == entry.sha256:
@@ -509,17 +530,30 @@ def _any_holds(top: str, paths: list[str], sha256: str | None) -> bool:
     return False
 
 
-def _rules_are_newer(want: _Want, saved: Entry | None) -> bool:
-    """Whether somebody changed the access rules of the file in place after the task.
-    They then stay, like all newer work."""
-    if saved is None or saved.rules is None:
-        return False
+def _rules_for(want: _Want, saved: Mapping[str, Entry]) -> str | None:
+    """The access rules for a file that is put back, or None for those of the file in its
+    place. Rules that somebody changed after the task are newer work, so they stay."""
+    if want.moved_to:
+        moved = saved.get(path_key(want.moved_to.path))
+        if moved and moved.rules is not None and moved.rules != want.moved_to.rules:
+            return moved.rules
+    here = saved.get(want.key)
+    if here is None or here.rules is None:
+        return want.entry.rules
     if want.after is None:  # the task had left no file here, so this one is newer
-        return os.name == "nt" and saved.rules != ""
-    return saved.rules != want.after.rules
+        newer = os.name == "nt" and here.rules != ""
+    else:
+        newer = here.rules != want.after.rules
+    return None if newer else want.entry.rules
 
 
-def _put_back(vault: Vault, top: str, want: _Want, saved: Entry | None) -> str:
+def _put_back(
+    vault: Vault,
+    top: str,
+    want: _Want,
+    saved: Mapping[str, Entry],
+    folder_rules: Mapping[str, str | None],
+) -> str:
     """Write one file and return a remark for the user, usually "".
 
     Until the last moment only a temporary file is written, so any failure before that
@@ -528,18 +562,19 @@ def _put_back(vault: Vault, top: str, want: _Want, saved: Entry | None) -> str:
     entry = want.entry
     assert entry.sha256 is not None
     goal = _walk(top, entry.path)
-    _make_folders(top, entry.path)
+    remark = _make_folders(top, entry.path, folder_rules)
     temp = os.path.join(os.path.dirname(goal), f".revocamen-{uuid4().hex}.tmp")
     try:
         # The file may have been open to fewer people than its folder is.
-        rules = None if _rules_are_newer(want, saved) else entry.rules
-        vault.copy_to(entry.sha256, Path(temp), rules_from=Path(goal), rules=rules)
+        vault.copy_to(
+            entry.sha256, Path(temp), rules_from=Path(goal), rules=_rules_for(want, saved)
+        )
         # An odd date must not keep the content from coming back. It is checked below.
         with suppress(OSError, OverflowError):
             os.utime(temp, ns=(time.time_ns(), entry.mtime_ns))
         if read_once(temp)[0] != entry.sha256:
             raise _LeftAlone("The new copy did not read back correctly, so it was not used")
-        _place(top, entry.path, temp, saved)
+        _place(top, entry.path, temp, saved.get(want.key))
     finally:
         with suppress(OSError):
             os.unlink(temp)
@@ -563,7 +598,7 @@ def _put_back(vault: Vault, top: str, want: _Want, saved: Entry | None) -> str:
         return "The content is back, but its old date could not be set"
     if entry.rules is None:
         return "The content is back, but its own access rules were never saved"
-    return ""
+    return remark
 
 
 def _place(top: str, path: str, temp: str, saved: Entry | None) -> None:
@@ -672,15 +707,36 @@ def _walk(top: str, path: str) -> str:
     return os.path.join(top, *parts)
 
 
-def _make_folders(top: str, path: str) -> None:
-    """Create the missing folders on the way to `path`, then check the way again."""
-    folder = top
+def _make_folders(top: str, path: str, rules: Mapping[str, str | None]) -> str:
+    """Create the missing folders on the way to `path` with their saved access rules, then
+    check the way again. Returns a remark for the user, usually ""."""
+    remark = ""
+    done = ""
     for part in path.split("/")[:-1]:
-        folder = os.path.join(folder, part)
-        if not os.path.lexists(folder):
-            with suppress(FileExistsError):
-                os.mkdir(folder)
+        done = f"{done}/{part}" if done else part
+        folder = os.path.join(top, *done.split("/"))
+        if os.path.lexists(folder):
+            continue
+        own = rules.get(path_key(done), "")
+        if own is None:
+            remark = FOLDER_RULES_REASON
+        with suppress(FileExistsError):
+            make_folder(folder, own or "")
     _walk(top, path)
+    return remark
+
+
+def make_folder(folder: str, rules: str) -> None:
+    """Create one folder and give it its rules while it is still empty. If that fails, the
+    folder is taken away again: files put into it later would be open to too many."""
+    os.mkdir(folder)
+    try:
+        if rules:
+            set_rules(folder, rules)
+    except Exception:
+        with suppress(OSError):
+            os.rmdir(folder)
+        raise
 
 
 def _name(path: str) -> str:

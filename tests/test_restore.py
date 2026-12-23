@@ -26,6 +26,7 @@ from revocamen import vault as vault_module
 from revocamen.changes import SAME_NAME_REASON, compare
 from revocamen.restore import (
     CHANGED_REASON,
+    OLDER_REASON,
     UNSAVED_REASON,
     Plan,
     Report,
@@ -254,7 +255,8 @@ def test_file_that_may_be_older_than_the_task_is_not_removed_without_a_yes(
         "created.txt": "skipped",
         "private-old/diary.txt": "skipped",
     }
-    assert reason(report, "private-old/diary.txt") == UNSAVED_REASON
+    assert reason(report, "private-old/diary.txt") in (OLDER_REASON, UNSAVED_REASON)
+    assert reason(report, "created.txt") == UNSAVED_REASON
     assert tree(root)["private-old/diary.txt"][0] == b"written long before the task"
 
     report = run(root, vault, todo, overwrite=["created.txt"])
@@ -471,8 +473,8 @@ def test_moved_file_stays_if_the_copy_that_was_put_back_disappears(
     todo = plan(vault, first, vault.snapshot(root))
     put_back = restore_module._put_back
 
-    def put_back_and_interfere(vault: Vault, top: str, want, saved) -> str:
-        remark = put_back(vault, top, want, saved)
+    def put_back_and_interfere(vault: Vault, top: str, want, *others) -> str:
+        remark = put_back(vault, top, want, *others)
         if want.entry.path == "gone.txt":
             erase(root, "gone.txt")
         elif want.entry.path == "edited.txt":
@@ -980,6 +982,96 @@ def test_file_that_its_owner_made_private_is_not_opened_again(
     assert statuses(report) == {"a.txt": "restored"}
     assert file.read_bytes() == b"one"
     assert access_rules(file, tmp_path) == private
+
+
+@windows
+@pytest.mark.parametrize("gone", ["a folder in it", "the protected folder"])
+def test_files_of_a_private_folder_do_not_come_back_open(
+    vault: Vault, root: Path, tmp_path: Path, gone: str
+) -> None:
+    icacls(str(tmp_path), "/grant", f"*{EVERY_USER}:(OI)(CI)R")
+    private = root if gone == "the protected folder" else root / "private"
+    private.mkdir(exist_ok=True)
+    user = vault_module._current_user_sid()
+    icacls(str(private), "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F")
+    write(private / "sub" / "secret.txt", b"a secret")  # has no rules of its own
+    rules = access_rules(private, tmp_path)
+    first = vault.snapshot(root)
+    erase_folder(tmp_path, private)
+    if private == root:
+        report = bring_back(vault, first)
+    else:
+        report = run(root, vault, plan(vault, first, vault.snapshot(root)))
+    assert {(result.status, result.reason) for result in report.results} == {("restored", "")}
+    assert access_rules(private, tmp_path) == rules
+
+
+@windows
+def test_folder_whose_saved_access_rules_cannot_be_set_is_not_made(
+    vault: Vault, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "private" / "secret.txt", b"a secret")
+    icacls(str(root / "private"), "/grant", f"*{EVERY_USER}:(OI)(CI)R")
+    first = vault.snapshot(root)
+    erase_folder(tmp_path, root / "private")
+    todo = plan(vault, first, vault.snapshot(root))
+
+    def fail(target: str, rules: str) -> None:
+        raise VaultError("Its access rules could not be kept")
+
+    monkeypatch.setattr(restore_module, "set_rules", fail)
+    assert statuses(run(root, vault, todo)) == {"private/secret.txt": "failed"}
+    assert not (root / "private").exists()
+
+
+@windows
+def test_moved_file_that_its_owner_made_private_is_not_opened_again(
+    vault: Vault, root: Path, tmp_path: Path
+) -> None:
+    icacls(str(root), "/grant", f"*{EVERY_USER}:(OI)(CI)R")
+    write(root / "a.txt", b"one")
+    first = vault.snapshot(root)
+    move(root, "a.txt", "sub/a.txt")
+    second = vault.snapshot(root)
+    keep_to_owner(root / "sub" / "a.txt")
+    private = access_rules(root / "sub" / "a.txt", tmp_path)
+    report = run(root, vault, plan(vault, first, second))
+    assert statuses(report) == {"a.txt": "restored", "sub/a.txt": "removed"}
+    assert access_rules(root / "a.txt", tmp_path) == private
+
+
+@windows
+@pytest.mark.parametrize("source", ["left out", "left out, name used again", "outside"])
+def test_old_file_that_was_moved_here_is_not_removed_without_a_yes(
+    vault: Vault, root: Path, tmp_path: Path, source: str
+) -> None:
+    place = tmp_path / "elsewhere" if source == "outside" else root / "private"
+    write(place / "diary.txt", b"from long ago")
+    first = vault.snapshot(root, excluded=["private"])
+    if source == "left out, name used again":
+        os.rename(place, root / "old")
+        place.mkdir()
+        path = "old/diary.txt"
+    else:
+        os.rename(place / "diary.txt", root / "diary.txt")
+        path = "diary.txt"
+    write(root / "by-task.txt", b"new")
+    todo = plan(vault, first, vault.snapshot(root, excluded=["private"]))
+
+    report = run(root, vault, todo)
+    assert statuses(report) == {"by-task.txt": "removed", path: "skipped"}
+    assert "older than the task" in reason(report, path)
+    assert (root / path).read_bytes() == b"from long ago"
+    assert statuses(run(root, vault, todo, overwrite=[path]))[path] == "removed"
+
+
+def test_file_that_the_task_moved_and_edited_needs_no_yes(vault: Vault, root: Path) -> None:
+    write(root / "a.txt", b"one")
+    first = vault.snapshot(root)
+    move(root, "a.txt", "b.txt")
+    (root / "b.txt").write_bytes(b"one, edited")
+    report = run(root, vault, plan(vault, first, vault.snapshot(root)))
+    assert statuses(report) == {"a.txt": "restored", "b.txt": "removed"}
 
 
 def test_file_whose_saved_access_rules_cannot_be_set_is_left_alone(

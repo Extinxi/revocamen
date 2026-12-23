@@ -46,6 +46,9 @@ class Entry:
     # None if nobody read them. They don't count in "==" either: undo is about content,
     # and a change to the rules alone is not shown as a change.
     rules: str | None = field(default=None, compare=False)
+    # When the file was made. Windows keeps this when a file is moved or renamed, so it
+    # shows that a file with a new name is an old one. None on systems without it.
+    born_ns: int | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -55,6 +58,7 @@ class ScanResult:
 
     entries: dict[str, Entry]
     skipped: dict[str, str]  # path -> plain reason
+    folders: list[str]  # those that could be listed; "" is the root itself
 
 
 class CannotRead(Exception):
@@ -108,6 +112,7 @@ def scan_with(
     entries: dict[str, Entry] = {}
     skipped: dict[str, str] = {}
     to_read: list[tuple[str, str]] = []  # relative path, full path
+    listed_folders: list[str] = []
 
     folders = [("", real_path(root))]
     while folders:
@@ -125,6 +130,7 @@ def scan_with(
                 _plain_reason(error) if isinstance(error, OSError) else str(error)
             )
             continue
+        listed_folders.append(prefix[:-1])
 
         for child in children:
             path = prefix + child.name
@@ -157,23 +163,20 @@ def scan_with(
                 if (
                     known is not None
                     and known.sha256 is not None
-                    and (known.file_id, known.size, known.mtime_ns) == _identity(info)
+                    and (known.file_id, known.size, known.mtime_ns) == identity(info)
                 ):
                     entries[path] = known
                 else:
                     to_read.append((path, child.path))
 
     with ThreadPoolExecutor(WORKERS) as pool:
-        results = pool.map(lambda item: _read_with_retries(read, item[1]), to_read)
+        results = pool.map(lambda item: read_with_retries(read, item[1]), to_read)
         for (path, _), result in zip(to_read, results):
             if isinstance(result, str):
                 skipped[path] = result
             else:
-                sha256, info, rules = result
-                entries[path] = Entry(
-                    path, info.st_size, info.st_mtime_ns, sha256, info.st_ino, rules
-                )
-    return ScanResult(entries, skipped)
+                entries[path] = make_entry(path, *result)
+    return ScanResult(entries, skipped, listed_folders)
 
 
 def read_once(
@@ -194,7 +197,7 @@ def read_once(
             before = os.fstat(source.fileno())
             named = os.lstat(path)
         # If a link took the file's place, the open file isn't the one with this name.
-        if is_link(named) or _identity(named) != _identity(before):
+        if is_link(named) or identity(named) != identity(before):
             raise FileChanged
         if is_cloud_only(before):
             raise CannotRead(CLOUD_REASON)
@@ -210,7 +213,7 @@ def read_once(
             write(chunk)
         with _source_errors():
             after = os.fstat(source.fileno())
-    if size != after.st_size or _identity(before) != _identity(after):
+    if size != after.st_size or identity(before) != identity(after):
         raise FileChanged
     return digest.hexdigest(), after
 
@@ -260,7 +263,13 @@ def is_cloud_only(info: os.stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & CLOUD_ONLY)
 
 
-def _read_with_retries(
+def make_entry(path: str, sha256: str, info: os.stat_result, rules: str | None) -> Entry:
+    """What a Reader found, as an entry for the list."""
+    born_ns = getattr(info, "st_birthtime_ns", None)
+    return Entry(path, info.st_size, info.st_mtime_ns, sha256, info.st_ino, rules, born_ns)
+
+
+def read_with_retries(
     read: Reader, path: str
 ) -> tuple[str, os.stat_result, str | None] | str:
     """The result of `read`, or the reason the file was skipped."""
@@ -276,7 +285,8 @@ def _read_with_retries(
     return CHANGING_REASON
 
 
-def _identity(info: os.stat_result) -> tuple[int, int, int]:
+def identity(info: os.stat_result) -> tuple[int, int, int]:
+    """What stays the same as long as nobody touches a file."""
     return info.st_ino, info.st_size, info.st_mtime_ns
 
 
