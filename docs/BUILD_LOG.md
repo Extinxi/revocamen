@@ -41,11 +41,12 @@ What was done, why, and what was learned. Newest first.
   - A file of the user's own, moved by the task over a saved one, was replaced without asking. It now needs a yes.
   - Files that only inherited their rules could come back more open in three cases: their folder was made again by the task, it was made private after the task, or the file had come from a private folder. Snapshots now store inherited rules too, and a file never comes back open to more people than those rules allow.
   - Two are left as known limits, below.
-- A fifth review, of those fixes, found six more, all reproduced. Four are closed, one mostly, and one is left on purpose:
+- A fifth review, of those fixes, found six more, all reproduced. Four are closed, one mostly, and one is left on purpose. A last check added a seventh, also closed:
   - After the owner changed a folder's rules, even to stricter ones, a private file in it could come back open. This one was new.
   - A rule that shuts somebody out could end up in the wrong place. Windows uses the first rule that fits, so the owner could be shut out, or a guest let in.
   - Rules with a condition were taken for rules that shut people out.
   - An older file of the user's own that was edited during the task before it was moved over a saved one was replaced without a yes. This can still happen if both files have the same creation date.
+  - A check of these fixes found one more, older than them: a private file that its owner had saved again since, in a program that replaces the file, came back open.
   - A program that replaces a file and keeps an old date can cause a question that isn't needed. That is the safe side, so it stays.
 - The new tests also caught a mistake by the lead: unchanged files in subfolders lost their saved access rules.
 - 2,142 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
