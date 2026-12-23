@@ -15,7 +15,7 @@
   const list = [
     { ...base, id: 4, requests: ['Sort my summer photos into one folder per month'], started_ms: now - 6e5, ended_ms: now - 4.6e5, changes: 28, not_asked: 2, unsure: 1 },
     { ...base, id: 3, requests: ['make the prices in the cart show two decimals'], started_ms: now - 9e6, ended_ms: now - 8.9e6, changes: 3, not_asked: 0, unsure: 0 },
-    { ...base, id: 2, tool: 'pasted', requests: ['Correct the spelling in my essay about owls. Only the spelling, please.'], started_ms: now - 9e7, ended_ms: now - 8.96e7, changes: 1, not_asked: null, unsure: null },
+    { ...base, id: 2, requests: ['Correct the spelling in my essay about owls. Only the spelling, please.'], started_ms: now - 9e7, ended_ms: now - 8.96e7, changes: 1, not_asked: null, unsure: null },
     { ...base, id: 1, requests: ['clean up the downloads folder'], started_ms: now - 2e8, ended_ms: null, ending: 'not seen', changes: null, not_asked: null, unsure: null, problems: ['Its end was not seen. Its changes run up to the next copy, so later ones may be among them.'] },
   ];
   const folder = { id: 'a', path: 'C:\\Users\\Kim\\Pictures', left_out: [], largest: 524288000, there: true };
@@ -26,7 +26,7 @@
     model_ready: () => true, finish_welcome: () => null, pick: () => null,
     choices: () => ({ check_by_itself: true, notify: true, stay_open: true, start_with_windows: false }), choose: () => null,
     look: () => 'windows', choose_look: () => null, open_project: () => null,
-    version: () => ({ version: '1.0.1', guide: true }), open_guide: () => null,
+    version: () => ({ version: '1.1.0', guide: true }), open_guide: () => null,
     visible_task: (id) => id === null ? null : ({ version: '1/2', settled: true, checked: id === 4 || id === 3, checking: null }),
     tasks: () => list, count: () => null,
     claude_preview: () => ({ file: 'C:\\Users\\Kim\\.claude\\settings.json', command: ['Revocamen.exe', 'hook'] }),

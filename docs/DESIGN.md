@@ -16,7 +16,7 @@ After an AI task, a person who isn't a developer can see what the AI did beyond 
 ## Parts
 
 ```
-AI tool ──hook or pasted request──▶ tasks ──▶ change set ──▶ checker ──▶ app window
+Claude Code ────────hook──────────▶ tasks ──▶ change set ──▶ checker ──▶ app window
 protected folders ──────scan──────▶ vault ────────┘                           │
         ▲                                                                     │
         └──────────────────────── restore ◀──────────────── the user clicks ──┘
@@ -26,7 +26,7 @@ protected folders ──────scan──────▶ vault ────
 |---|---|
 | `vault` | Stores file contents by SHA-256 and manifests in SQLite. Never reads or writes outside its own folder and the paths it is given. |
 | `scan` | Lists a protected folder without following junctions or symlinks, and hashes only files whose size or date changed. |
-| `tasks` | Turns hook calls, or a request the user pastes, into a task with a start, an end and a request text. Takes a snapshot of every protected folder at both ends. |
+| `tasks` | Turns hook calls into a task with a start, an end and a request text. Takes a snapshot of every protected folder at both ends. |
 | `hook` | The small program Claude Code starts. It takes the snapshots itself, so tasks are covered while the app is closed. |
 | `claude_code` | Adds our hooks to Claude Code's settings, and takes them out again. |
 | `changes` | Compares two manifests: created, edited, deleted, moved. |
@@ -50,7 +50,8 @@ protected folders ──────scan──────▶ vault ────
 - **Real copies in the vault.** Contents are stored once per hash. Compression waits until disk use is a measured problem.
 - **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later. The vault refuses a folder that holds other files, because making it private would change who can open them.
 - **No admin rights in the first version.**
-- **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Other tools' hooks come after 1.0, Goose first. Its code is on the branch `milestone-8`.
+- **Only tools that report by themselves.** Claude Code does, through its hooks. Version 1.0 also had a page where a person pasted a request for other tools, and it was removed in 1.1: too many steps for an app that works in the background. Another tool can come back when it can be connected once and then forgotten. Code for Goose is on the branch `milestone-8`.
+- **Old pasted requests still work.** They are listed, checked and undone as before. One that was still open is closed at the next start as "not seen", because nothing else can end it now.
 - **Old copies are never removed by themselves.** The person picks an age and sees what would go. The last 24 hours, the two newest copies of each folder, open tasks and restores from the last 30 days always stay.
 - **Clean-up waits until no restore or snapshot runs in any program**, and works in short steps so that a hook doesn't wait long.
 - **New tasks are checked by themselves, old ones never.** Only tasks that end while the app runs count, so opening the app doesn't start hours of work. A check by the person and work on files go first. If the model isn't ready, a task is tried three times and then left alone.

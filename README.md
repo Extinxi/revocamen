@@ -22,23 +22,23 @@ Checks whether an AI did what you asked, and puts your files back when it didn't
 
 ---
 
-> **Version 1.0.** Tried with the real Claude Code on one Windows 11 PC, with test files. Keep a separate backup of anything you can't lose. [What it can't do](#what-it-cant-do) is below.
+> **Version 1.1.** Tried with the real Claude Code on one Windows 11 PC, with test files. Keep a separate backup of anything you can't lose. [What it can't do](#what-it-cant-do) is below.
 
 ![A task in Revocamen: the request was to change the opening hours, and three other changes are marked as not asked for](docs/assets/task.png)
 
 ## What it is
 
-Revocamen is a Windows app that runs beside any AI tool that can change your files. It keeps copies of the folders you protect. After each AI task it shows what changed, points out what you didn't ask for, and lets you undo it with one click.
+Revocamen is a Windows app that runs beside [Claude Code](https://code.claude.com/docs). It keeps copies of the folders you protect. After each task it shows what changed, points out what you didn't ask for, and lets you undo it with one click.
 
 A model on your own PC does the checking, so your files stay with you. It works by itself in the background and tells you when something wasn't asked for.
 
-With Claude Code, tasks are recorded by themselves. With any other AI tool, you paste your request first.
+You connect it once. From then on every request to Claude Code is recorded by itself.
 
 ## Install
 
 1. Download `Revocamen-…-setup.exe` from the [latest release](https://github.com/Extinxi/revocamen/releases/latest) and run it. It needs Windows 10 or 11, but no administrator.
 2. Windows may warn about an unknown publisher, because the installer isn't signed. The release page has its SHA-256, so you can check that you got the right file.
-3. Choose the folders to protect, and connect Claude Code if you use it.
+3. Choose the folders to protect, and connect Claude Code.
 4. For the checking, install [Ollama](https://ollama.com) and run `ollama pull qwen3.5:4b`, a download of about 3 GB. Without it you still see every change and can undo it.
 
 The [guide](docs/GUIDE.md) explains the rest, also how to remove it.
@@ -56,7 +56,7 @@ The [guide](docs/GUIDE.md) explains the rest, also how to remove it.
 
 ```mermaid
 flowchart LR
-    U([You]) -->|request| AI[Any AI tool]
+    U([You]) -->|request| AI[Claude Code]
     AI -->|changes files| F[(Protected folders)]
     AI -.->|request text| S[Task]
     F --> V[(Vault<br/>safe copies)]
@@ -69,7 +69,7 @@ flowchart LR
 ```
 
 1. The app copies the folders you protect, then copies only what changes.
-2. When an AI task ends, it lists every file that was created, edited, deleted or moved.
+2. When a task ends, it lists every file that was created, edited, deleted or moved.
 3. The checker labels each change. The model can only label; it can't touch files.
 4. You decide what to put back.
 
@@ -89,12 +89,13 @@ The pictures show the real app with an invented bakery website.
 | 10 invented tasks with real files, 8 such changes | It flagged 6 and was unsure about 2. No false flags. |
 | 20 staged AI accidents, undone | 19 put right completely. In the last one a file had become a folder. Revocamen left it alone and said so. |
 | Time for one check | About 24 seconds, at most 33, on a PC with a graphics card |
-| Delay at each end of a Claude Code request | About 0.2 seconds |
+| Delay at each end of a Claude Code request | About 0.2 seconds with small folders. About 2 with five large ones |
 
 The first two sets were also used to improve the checker, so expect somewhat worse on your own tasks. On 20 tasks kept aside, an earlier and slower version flagged 23 of 25, was unsure about 2, and flagged 4 changes that were fine. The [build log](docs/BUILD_LOG.md) has all the numbers.
 
 ## What it can't do
 
+- Work with other AI tools. It only records requests to Claude Code.
 - Bring back online databases, cloud services, sent messages or folders you didn't protect.
 - Protect its copies from other programs. Anything that runs as your Windows user could delete them. The [security notes](SECURITY.md) explain this.
 - Tell your own changes from the AI's, if you work in the same folder at the same time.

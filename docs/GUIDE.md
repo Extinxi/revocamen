@@ -1,6 +1,6 @@
 # Guide
 
-Revocamen saves your folders before and after an AI works in them. You see what it changed, and you can undo what you didn't ask for.
+Revocamen saves your folders before and after Claude Code works in them. You see what it changed, and you can undo what you didn't ask for.
 
 ## Install
 
@@ -11,7 +11,7 @@ Revocamen saves your folders before and after an AI works in them. You see what 
 ## First start
 
 1. **Choose folders.** Pick the folders an AI works in, and others you'd hate to lose. The first copy of a large folder can take some minutes. Files over 500 MB aren't saved.
-2. **Connect Claude Code**, if you use it. Revocamen adds a few lines to its settings and keeps a copy of the old file beside it. Start a new Claude Code session afterwards. From then on every request is saved as a task, even when Revocamen is closed.
+2. **Connect Claude Code.** Revocamen adds a few lines to its settings and keeps a copy of the old file beside it. Start a new Claude Code session afterwards. From then on every request is saved as a task, even when Revocamen is closed.
 3. **Local model.** With [Ollama](https://ollama.com) and the model `qwen3.5:4b`, Revocamen can say which changes you asked for. Without it, you still see every change and can undo it.
 4. **In the background.** Four switches, which you can change later in **Settings → General**. See below.
 
@@ -23,12 +23,6 @@ Revocamen saves your folders before and after an AI works in them. You see what 
 - **Start with Windows.** Off until you turn it on. Revocamen then starts without a window when you sign in.
 
 Your tasks are saved even when Revocamen isn't running. If the model isn't ready, a task stays "Not checked", and you can check it yourself later.
-
-## Using another AI tool
-
-1. Choose **Paste a request**, paste what you'll ask for, and press **Start**.
-2. Let the AI work.
-3. Open the task and press **The work is done**.
 
 ## Look at a task and undo
 
@@ -57,6 +51,7 @@ The local model makes mistakes. Read the list before you undo, and also when eve
 - **Two tasks at once see each other's changes.** Revocamen says so on the page of the task. Then look at who did what before you undo.
 - **Copies take room.** **Settings → Saved copies** shows how much. Old ones go only when you ask.
 - **It isn't a backup.** The copies are on the same disk, and any program you run could delete them.
+- **It works with Claude Code only.** What other AI tools do isn't recorded as a task.
 - **It can't undo** what happened online, in sent messages, or in folders you didn't protect.
 - **Not saved:** files over the size limit, and what you chose to leave out.
 - **OneDrive:** folders in it work like others, but syncing and files that are only online haven't been tested. Files that are only online aren't saved, and the task says so.
@@ -65,14 +60,14 @@ The local model makes mistakes. Read the list before you undo, and also when eve
 
 | What you see | What to do |
 | --- | --- |
-| A request is missing | If it changed nothing, that is normal. Otherwise, check in **Settings → AI tools** that Claude Code is connected, then start a new Claude Code session. |
+| A request is missing | If it changed nothing, that is normal. Otherwise, check in **Settings → Claude Code and model** that Claude Code is connected, then start a new Claude Code session. |
 | Revocamen doesn't start with Windows | Turn it on in **Settings → General**, and look in Windows' own settings under Apps, Startup. |
 | It no longer checks new tasks | It must be running. If you started to uninstall it and changed your mind, open it again. |
 | No notification came | Look at **Show notifications** in **Settings → General**. Windows also holds them back in Do not disturb. The task still says what was found. |
 | A task says a folder could not be saved | Changes there are unknown. Claude Code itself was not stopped. |
 | "This folder is gone" | Press **Bring it back** in **Settings → Folders**. |
 | A file could not be undone | Close the program that has it open, and undo again. |
-| The model isn't ready | Start Ollama, then press **Look again** in **Settings → AI tools**. |
+| The model isn't ready | Start Ollama, then press **Look again** in **Settings → Claude Code and model**. |
 
 `%LOCALAPPDATA%\Revocamen\hook.log` says when the part inside Claude Code failed. It holds no file names.
 

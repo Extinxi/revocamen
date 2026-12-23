@@ -137,8 +137,7 @@ progress::-webkit-progress-value { background: var(--ink); border-radius: 3px; t
 .place:not(:empty) { margin-block: 12px; }
 
 /* Things to fill in and choose */
-textarea { display: block; width: 100%; min-height: 170px; font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: var(--round); padding: 14px 16px; resize: vertical; }
-textarea.short { min-height: 90px; margin: 10px 0; border-radius: var(--round-small); }
+textarea { display: block; width: 100%; min-height: 90px; margin: 10px 0; font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: var(--round-small); padding: 14px 16px; resize: vertical; }
 textarea:focus-visible { outline-offset: 0; }
 select { font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: var(--round-small); padding: 8px 10px; }
 .setting { display: flex; gap: 12px 24px; align-items: center; justify-content: space-between; padding: 15px 20px; }

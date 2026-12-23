@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- "Paste a request" is gone. Revocamen works with Claude Code only, and records every request by itself.
+- Requests pasted in an earlier version are still listed, and can be checked and undone. One that was never ended is closed when the app starts.
+- The settings for Claude Code and the local model are in one part, called Claude Code and model.
+
 ## 1.0.1
 
 The first public version. Saving, checking and undoing work as in 1.0.0.

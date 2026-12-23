@@ -2,6 +2,12 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: No more pasted requests
+
+- The owner asked what "Paste a request" was for, and found it too many steps for an app that should work in the background. Either it had to work by itself or go. It went: a person had to paste, start, wait, come back and say when the work was done, for every request.
+- That leaves Claude Code as the only tool, and the texts say so now. Making other tools report by themselves takes a connection for each of them, tested with the real tool. Codex is the first candidate, because its [hooks](https://learn.chatgpt.com/docs/hooks) (read 2026-12-23) are like Claude Code's.
+- Tasks that were pasted earlier stay as they are. An open one would have waited for ever, so it is closed at the next start in the way that already existed for tasks whose end wasn't seen. That copies nothing, and its changes run up to the next copy.
+
 ## 2026-12-23: A new look before going public
 
 - The owner asked for a review of the whole window before the release: looks, grouping, texts and settings.

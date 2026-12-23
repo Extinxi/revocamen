@@ -19,6 +19,7 @@ import threading
 import time
 import webbrowser
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,11 +33,10 @@ from revocamen.jobs import Busy, Job, Jobs
 from revocamen.memory import Memory
 from revocamen.restore import Plan, Step, apply, bring_back, plan
 from revocamen.scan import long_path, plain_path, real_path
-from revocamen.tasks import AT_END, UNFINISHED, Folder, Task, Tasks
+from revocamen.tasks import AT_END, PASTED, UNFINISHED, Folder, Task, Tasks
 from revocamen.vault import Vault, VaultError
 
 MOST_TASKS = 200
-MOST_REQUEST = 200_000  # characters of a pasted request
 MOST_FACTS = 40  # changes described in one call
 DEFAULT_LIMIT = 500 * 1024 * 1024  # larger files are left out unless the person says so
 
@@ -177,6 +177,18 @@ class Bridge:
         self._checking: dict[int, int] = {}  # the task that each check is about, by job
         self._on_page: int | None = None  # the task that the page shows
         self._my_turn: float | None = None  # until then, automatic checks let the person go first
+        self._end_pasted()
+
+    def _end_pasted(self) -> None:
+        """End what was still open from "Paste a request", which version 1.1.0 removed.
+
+        Nothing else can end such a task now. It is closed like any other whose end was not
+        seen: nothing is copied, and its changes run up to the next copy.
+        """
+        with suppress(VaultError):  # then it is tried again at the next start
+            for task in self._tasks.list(MOST_TASKS):
+                if task.tool == PASTED and task.ending == "open":
+                    self._tasks.end(task.id, "not seen")
 
     # --- Start and settings
 
@@ -478,37 +490,6 @@ class Bridge:
         job_id = self._jobs.start("check", "check", work)
         self._checking[job_id] = opened.task.id
         return job_id
-
-    @_safe
-    def start_pasted(self, request: str) -> int:
-        """Begin a task for a tool that Revocamen isn't connected to."""
-        text = _text(request).strip()
-        if not text:
-            raise _Refused("Paste the request first.")
-        if len(text) > MOST_REQUEST:
-            raise _Refused("That request is too long.")
-        if not self._tasks.folders():
-            raise _Refused("Choose a folder to protect first.")
-
-        def work(job: Job) -> dict[str, Any]:
-            job.step("Saving your folders before the work starts")
-            return {"task": self._tasks.start("pasted", text)}
-
-        return self._jobs.start("start_pasted", "files", work, can_stop=False)
-
-    @_safe
-    def end_pasted(self, task_id: int) -> int:
-        """The work of a pasted request is done."""
-        task = self._find_task(task_id)
-        if task.tool != "pasted" or task.ended_ns is not None:
-            raise _Refused("That task isn't waiting for its end.")
-
-        def work(job: Job) -> dict[str, Any]:
-            job.step("Saving what changed")
-            self._tasks.end(task.id, "done")
-            return {"task": task.id}
-
-        return self._jobs.start("end_pasted", "files", work, can_stop=False)
 
     # --- Undo
 

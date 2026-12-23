@@ -10,7 +10,7 @@ const WORDS = {
   asked: { sign: '✓', word: 'Asked for' },
 };
 const KINDS = { created: 'New file', edited: 'Changed', deleted: 'Deleted', moved: 'Moved' };
-const TOOLS = { 'claude-code': 'Claude Code', pasted: 'Pasted request' };
+const TOOLS = { 'claude-code': 'Claude Code', pasted: 'Pasted request' }; // the last one only in tasks from before 1.1.0
 const SHOWN = 100; // tasks in the list
 const AT_ONCE = 100; // rows shown before "Show more"
 let visit = 0; // goes up with every page, so that a slow answer never lands on another page
@@ -31,7 +31,6 @@ function el(name, given, ...children) {
 // Our own line drawings, each on a square of 24 by 24.
 const ICONS = {
   tasks: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01',
-  paste: 'M9 4h6v3H9zM9 5.5H6V20h12V5.5h-3M9 12h6M9 16h4',
   settings: 'M4 7h9M19 7h1M4 17h1M11 17h9M13 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
   asked: 'M5 12.5l4.5 4.5L19 7.5',
   not_asked: 'M7 7l10 10M17 7L7 17',
@@ -153,7 +152,7 @@ async function open(name, make) {
 }
 
 function menu(current) {
-  const pages = [['tasks', 'Tasks', showTasks], ['paste', 'Paste a request', showPaste], ['settings', 'Settings', () => showSettings()]];
+  const pages = [['tasks', 'Tasks', showTasks], ['settings', 'Settings', () => showSettings()]];
   document.getElementById('menu').replaceChildren(...pages.map(([name, text, go]) =>
     el('button', { type: 'button', onclick: go, 'aria-current': name === current ? 'page' : null }, icon(name), text)));
 }
@@ -165,8 +164,8 @@ async function status() {
     el('span', { className: on ? 'dot on' : 'dot', 'aria-hidden': 'true' }), text);
   document.getElementById('status').replaceChildren(
     line(seen.folders.length > 0, `${many(seen.folders.length, 'folder')} protected`, 'folders'),
-    line(seen.claude.connected, seen.claude.connected ? 'Claude Code connected' : 'Claude Code not connected', 'tools'),
-    line(ready, ready ? 'Local model ready' : 'Local model not found', 'tools'),
+    line(seen.claude.connected, seen.claude.connected ? 'Claude Code connected' : 'Claude Code not connected', 'claude'),
+    line(ready, ready ? 'Local model ready' : 'Local model not found', 'claude'),
   );
 }
 
@@ -215,7 +214,7 @@ function folders(seen, again) {
       folder.there ? button('Leave something out', () => leaveOut(folder)) : button('Bring it back', async () => showResult(await follow(await call('bring_back', folder.id), place))),
       button('Stop protecting', async () => { await call('unprotect', folder.id); say('No more copies of it are made. The old ones stay.'); status(); again(); }))));
   function leaveOut(folder) {
-    const names = el('textarea', { id: 'left-out', className: 'short', value: folder.left_out.join('\n') });
+    const names = el('textarea', { id: 'left-out', value: folder.left_out.join('\n') });
     place.replaceChildren(note('', el('label', { htmlFor: 'left-out' }, `Folders and files in ${folder.path} that shouldn’t be saved, one on each line. Changes there aren’t seen and can’t be undone.`),
       names, el('div', { className: 'row' }, button('Save', async () => {
         const list = names.value.split('\n').map((name) => name.trim()).filter(Boolean);
@@ -312,8 +311,7 @@ function showTasks() {
       keep(mine, async () => { if ((await call('tasks', 1)).length && mine === visit) showTasks(); });
       return [el('h1', {}, 'Tasks'), el('div', { className: 'card empty' },
         el('span', { className: 'mark' }, icon('tasks')), el('h2', {}, 'No tasks yet'),
-        el('p', { className: 'lead' }, 'Send Claude Code a request, and it shows up here. For another AI tool, paste your request first.'),
-        button('Paste a request', showPaste, 'do'))];
+        el('p', { className: 'lead' }, 'Send Claude Code a request, and it shows up here.'))];
     }
     const lines = new Map(); // by task
     const days = new Map(); // by the start of the day
@@ -515,11 +513,7 @@ function showTask(id, kept = null) {
 
     if (!over) return [...top,
       el('p', {}, going ? 'The work is still going on. The changes show up here when it is done.' : 'The work is done. What changed is being saved, and shows up here in a moment.'),
-      going && task.tool === 'pasted' ? button('The work is done', async () => {
-        busy = true;
-        try { await follow(await call('end_pasted', id), place); } finally { busy = false; }
-        showTask(id);
-      }, 'do') : null, place].filter(Boolean);
+      place];
     if (!task.changes.length) return [...top, lost.length ? el('p', {}, 'The changes can’t be shown.') : el('p', {}, 'Nothing changed in your protected folders.')];
 
     check = button(task.checked ? 'Check again' : 'Check what I asked for', async () => {
@@ -665,27 +659,10 @@ function showResult(result) {
   });
 }
 
-// --- Paste a request
-
-function showPaste() {
-  return open('paste', async () => {
-    const place = el('div', { role: 'status', className: 'place' });
-    const text = el('textarea', { 'aria-label': 'Your request', placeholder: 'For example: sort my photos from the summer by month' });
-    return [
-      el('h1', {}, 'Paste a request'),
-      el('p', { className: 'lead' }, 'For AI tools that aren’t connected.'),
-      el('ol', { className: 'steps' }, ['Paste what you’ll ask for', 'Press Start and let the AI work', 'Come back and press “The work is done”'].map((text, n) => el('li', {}, el('b', {}, String(n + 1)), text))),
-      text, el('p', {}),
-      button('Start', async () => { const { task } = await follow(await call('start_pasted', text.value), place); say('Saved. The AI can start now.'); showTask(task); }, 'do'),
-      place,
-    ];
-  });
-}
-
 // --- Settings
 
 const PARTS = [['general', 'General', general], ['folders', 'Folders', (again) => call('overview').then((seen) => folders(seen, again))],
-  ['tools', 'AI tools', tools], ['copies', 'Saved copies', copies], ['about', 'About', about]];
+  ['claude', 'Claude Code and model', claudeAndModel], ['copies', 'Saved copies', copies], ['about', 'About', about]];
 
 function showSettings(part = 'general') {
   return open('settings', async () => {
@@ -713,13 +690,11 @@ async function general() {
   ];
 }
 
-async function tools(again) {
+async function claudeAndModel(again) {
   const seen = await call('overview');
   return [
     el('h2', {}, 'Claude Code'), ...await claude(seen, again),
     el('h2', {}, 'Local model'), ...await model(again),
-    el('h2', {}, 'Other AI tools'), card(el('div', { className: 'setting' },
-      el('div', {}, el('h3', {}, 'Paste the request'), el('span', { className: 'soft small' }, 'Works with any tool that changes files on this PC.')), button('Paste a request', showPaste))),
   ];
 }
 

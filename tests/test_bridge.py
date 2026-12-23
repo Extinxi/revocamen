@@ -22,7 +22,7 @@ HOSTILE = '<img src=x onerror=alert(1)>"\'&\u202e\n</script>'
 OFFERED = {
     "overview", "finish_welcome", "model_ready", "pick", "protect", "unprotect", "bring_back",
     "claude_preview", "connect_claude", "disconnect_claude", "tasks", "count", "task", "facts",
-    "check", "leave_out", "start_pasted", "end_pasted", "plan_undo", "plan_undo_restore", "undo", "restores",
+    "check", "leave_out", "plan_undo", "plan_undo_restore", "undo", "restores",
     "storage_used", "plan_clean_up", "clean_up", "job", "stop",
     "choices", "choose", "look", "choose_look", "version", "open_guide", "open_project", "visible_task",
 }  # fmt: skip
@@ -147,7 +147,7 @@ def test_wrong_input_never_gets_an_error_through(app: App, wrong: Any) -> None:
     before = sorted((p.name, p.read_bytes()) for p in app.root.iterdir())
     needs = {
         "protect": 2, "leave_out": 2, "unprotect": 1, "bring_back": 1, "count": 1, "task": 1, "facts": 3,
-        "check": 1, "end_pasted": 1, "plan_undo": 3, "plan_undo_restore": 1, "undo": 2,
+        "check": 1, "plan_undo": 3, "plan_undo_restore": 1, "undo": 2,
         "clean_up": 1, "job": 1, "choose": 2,
     }  # fmt: skip
     for name, number in needs.items():
@@ -160,7 +160,6 @@ def test_first_start(app: App) -> None:
     first = app.get("overview")
     assert first["folders"] == [] and not first["welcome_done"]
     assert [item["path"] for item in first["suggested"]] == [str(app.root)]
-    assert app.no("start_pasted", "do it") == "Choose a folder to protect first."
 
     result = app.do("protect", first["suggested"][0]["pick"], ["node_modules/", "sub\\data"])
     assert result["left_out"] == ["node_modules", "sub/data"]
@@ -396,16 +395,38 @@ def test_bring_back_a_folder_that_is_gone(app: App) -> None:
     assert (app.root / "a.txt").read_bytes() == b"two"
 
 
-def test_a_pasted_request(app: App) -> None:
+def test_old_pasted_requests(app: App) -> None:
+    """Version 1.0 had a page for them. What it saved must still work."""
     app.protect()
-    assert "Paste" in app.no("start_pasted", "  ")
-    assert "too long" in app.no("start_pasted", "x" * (module.MOST_REQUEST + 1))
-    task = app.do("start_pasted", "write a poem")["task"]
-    (app.root / "poem.txt").write_bytes(b"roses")
-    app.do("end_pasted", task)
-    page = app.get("task", task)
-    assert page["requests"] == ["write a poem"] and page["changes"][0]["path"] == "poem.txt"
-    assert "waiting" in app.no("end_pasted", task)
+    write(app.root / "poem.txt", b"roses")
+    ended = app.tasks.start("pasted", "change the poem")
+    (app.root / "poem.txt").write_bytes(b"violets")
+    app.tasks.end(ended, "done")
+    left_open = app.tasks.start("pasted", "write a story")
+    (app.root / "story.txt").write_bytes(b"once")
+    working = app.tasks.start("claude-code", "still at work", "session", "1")
+
+    def start_again() -> Bridge:
+        return Bridge(app.vault, app.settings, lambda: None, (), lambda: app.model)  # type: ignore[arg-type,return-value]
+
+    app.bridge = start_again()
+    assert [task["tool"] for task in app.get("tasks")] == ["claude-code", "pasted", "pasted"]
+    assert app.get("visible_task", left_open)["settled"]
+    assert not app.get("visible_task", working)["settled"]
+    app.tasks.end(working, "done")  # which makes the next copy
+    page = app.get("task", left_open)
+    assert page["ending"] == "not seen"
+    assert [change["path"] for change in page["changes"]] == ["story.txt"]
+    before = app.tasks.list()
+    app.bridge = start_again()
+    assert app.tasks.list() == before
+
+    app.do("check", ended)
+    page = app.get("task", ended)
+    assert page["checked"] and page["requests"] == ["change the poem"]
+    plan = app.get("plan_undo", ended, page["version"], [page["changes"][0]["id"]])
+    app.do("undo", plan["token"], [])
+    assert (app.root / "poem.txt").read_bytes() == b"roses"
 
 
 def test_connect_claude_code_and_take_it_out_again(app: App) -> None:

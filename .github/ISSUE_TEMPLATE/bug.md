@@ -6,6 +6,6 @@ about: Something didn't work
 
 **Steps to repeat it**
 
-**Windows version, Revocamen version and AI tool**
+**Windows version, Revocamen version and Claude Code version**
 
 Please leave out private file contents, passwords and request texts.

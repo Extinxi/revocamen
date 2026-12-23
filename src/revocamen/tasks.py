@@ -38,7 +38,7 @@ WAIT_AT_END = 60
 BUSY_SECONDS = 10  # each use of the list takes a moment, so this is never normally reached
 FOREVER = 2**63 - 1
 KEEP_TEXT_NS = 3600 * 1_000_000_000  # of a task that changed nothing
-PASTED = "pasted"  # the tool of a request that a person pasted in the app
+PASTED = "pasted"  # the tool of a request that a person pasted, up to version 1.0.1
 
 # Stands in for a request when only background work has reported to the task.
 NO_REQUEST = "(No request: background work reported back)"
@@ -159,7 +159,7 @@ class Task:
     """What a person asked for, from the first request until the work had ended."""
 
     id: int
-    tool: str  # "claude-code" or "pasted"
+    tool: str  # "claude-code", or PASTED in older tasks
     # The first, then any that came before it had ended. Only NO_REQUEST if a person
     # didn't ask for anything.
     requests: tuple[str, ...]
