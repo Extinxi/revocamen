@@ -44,7 +44,8 @@ class Watch:
         again_after: float = AGAIN_AFTER,
     ) -> None:
         """`on_found` gets a task, its number of changes that nobody asked for, and its number
-        of deleted or emptied files that the check is unsure about. Never 0 for both. It isn't called for a task that the person is looking at, which `is_showing` says.
+        of deleted or emptied files that the check is unsure about. Never 0 for both. It
+        isn't called for a task that the person is looking at, which `is_showing` says.
         Both are called in the watch's own thread."""
         self._checks = checks
         self._on_found = on_found

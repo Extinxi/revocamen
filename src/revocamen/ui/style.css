@@ -111,3 +111,5 @@ code { font: 13px "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere;
   #menu { display: flex; flex-wrap: wrap; }
   main { padding: 20px 20px 0; }
 }
+/* The page gets the focus when it opens, for screen readers. It is no control, so no ring. */
+#page:focus-visible { outline: none; }
