@@ -2,6 +2,13 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: Second review of the code that touches files
+
+- The lead read `restore`, the copying and deleting parts of `vault`, and the choice of what clean-up removes. No way to lose a file was found beyond the limits already listed in the design.
+- New test: random mixtures of edits, moves, swaps and deletions, sometimes with the owner's own edit afterwards, then a restore and the undo of that restore. Every file must come back, or the report must name it. About 1,200 mixtures passed on Linux without the second undo, and 60 now run with every test run.
+- The first version of that test reported many lost files. The test was wrong: it counted the owner's own edit of a file that the task never touched.
+- Off Windows, damaged access rules in the list stopped a whole restore. Now only that file fails. Two tests also assumed Windows, or a user who isn't root.
+
 ## 2026-12-23: The local model, tested on 60 cases
 
 - `qwen3.5:4b` judged changes with good, handwritten descriptions. 40 cases were used to choose the method. The method was then fixed, and the other 20 (84 changes, 25 not asked for) were opened once.

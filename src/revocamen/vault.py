@@ -1078,7 +1078,10 @@ def lets_in_more(rules: str, than: str) -> bool:
     """Whether a file with `rules` may be open to somebody that `than` shuts out. This
     user, the administrators and the system don't count. When in doubt, it says yes."""
     if os.name != "nt":
-        return bool(int(rules, 8) & ~int(than, 8))
+        try:
+            return bool(int(rules, 8) & ~int(than, 8))
+        except ValueError:  # damaged in the list, and one file must not stop a restore
+            return True
     here, there = _rule_list(rules), _rule_list(than)
     if any(_is_for_others(rule) and rule not in there for rule in here):
         return True

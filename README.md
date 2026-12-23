@@ -11,7 +11,7 @@ Checks whether an AI did what you asked, and puts your files back when it didn't
 
 ---
 
-> **Status: early building.** Don't rely on it for real files yet. The [milestones](docs/MILESTONES.md) show what works.
+> **Status: first complete version.** It has only been tried on test files, so don't rely on it for real ones yet. The [milestones](docs/MILESTONES.md) show what works.
 
 ## What it is
 

@@ -132,7 +132,7 @@ def test_read_only_file(vault: Vault, root: Path) -> None:
     path.chmod(0o444)
     try:
         assert contents(vault, vault.snapshot(root)) == {"fixed.txt": b"keep"}
-        assert not os.access(path, os.W_OK)
+        assert not path.stat().st_mode & stat.S_IWUSR  # os.access says yes to root
     finally:
         path.chmod(0o644)
 

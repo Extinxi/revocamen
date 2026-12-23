@@ -1,5 +1,6 @@
 """Runs the staged accidents, so that an undo that gets worse is noticed."""
 
+import os
 import runpy
 import shutil
 from pathlib import Path
@@ -24,6 +25,9 @@ def test_every_accident_can_be_undone(accident) -> None:
 
 def test_nothing_outside_the_throwaway_folder_can_be_named(tmp_path: Path) -> None:
     home = ACCIDENTS["Home"](tmp_path)
-    for name in ("..", "", ".", "../x", "a/../../x", str(tmp_path.parent), "C:/x", "\\x"):
+    outside = ["..", "", ".", "../x", "a/../../x", str(tmp_path.parent)]
+    if os.name == "nt":  # elsewhere these are ordinary names inside the folder
+        outside += ["C:/x", "\\x"]
+    for name in outside:
         with pytest.raises(ValueError):
             home.path(name)
