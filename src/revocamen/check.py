@@ -247,9 +247,9 @@ def check(
 ) -> list[Finding]:
     """Return one finding for each description, in the same order.
 
-    `request` is all the person asked for in the task. If it is empty or one of the two that stand for none, the
-    model isn't asked. `worked_in` is the folder the task worked in, in the same form as
-    the paths, or "" if that isn't known.
+    `request` is all the person asked for in the task. If it is empty, or one of the two
+    texts of `tasks` that stand for none, the model isn't asked. `worked_in` is the folder
+    the task worked in, in the same form as the paths, or "" if that isn't known.
 
     `progress` is called after each question to the model, in the same thread. If many
     changes are split into groups, its first message says so. What it raises passes

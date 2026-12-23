@@ -17,11 +17,20 @@ $setup = (Get-ChildItem dist\*-setup.exe).FullName
 $app = "$env:LOCALAPPDATA\Programs\Revocamen"
 $settings = "$env:USERPROFILE\.claude\settings.json"
 $vault = 'C:\ProgramData\Revocamen'
+$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $quiet = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
 
-foreach ($round in 'first', 'over the old one') {
-    Check "installs ($round)" ((Run $setup "$quiet /CURRENTUSER") -eq 0)
+function StartHidden {
+    $process = Start-Process "$app\Revocamen.exe" '--background' -PassThru
+    Start-Sleep 10
+    Check 'it runs in the background' (-not $process.HasExited)
+    return $process
 }
+
+Check 'installs' ((Run $setup "$quiet /CURRENTUSER") -eq 0)
+$running = StartHidden
+Check 'installs over a running one' ((Run $setup "$quiet /CURRENTUSER") -eq 0)
+Check 'that one was asked to end' $running.HasExited
 Check 'the programs are there' ((Test-Path "$app\Revocamen.exe") -and (Test-Path "$app\revocamen-hook.exe"))
 Check 'it has a place in the Start menu' (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Revocamen.lnk")
 
@@ -47,11 +56,15 @@ folder.mkdir()
 (folder / 'a.txt').write_text('mine')
 Tasks(Vault(Path(r'C:\ProgramData\Revocamen'))).protect(folder)
 '@
+New-ItemProperty $run -Name Revocamen -Value "`"$app\Revocamen.exe`" --background" -Force | Out-Null
 Check 'Claude Code is connected' ((Get-Content $settings -Raw) -match 'revocamen-hook')
 
+$running = StartHidden
 Check 'uninstalls' ((Run "$app\unins000.exe" $quiet) -eq 0)
 # The uninstaller goes on for a moment in a copy of itself.
 for ($i = 0; $i -lt 60 -and (Test-Path "$app\Revocamen.exe"); $i++) { Start-Sleep 1 }
+Check 'the running one was asked to end' $running.HasExited
+Check 'it no longer starts with Windows' (-not (Get-ItemProperty $run).PSObject.Properties['Revocamen'])
 Check 'the programs are gone' (-not (Test-Path "$app\Revocamen.exe"))
 Check 'the settings are what they were' ((Get-FileHash $settings).Hash -eq $before.Hash)
 Check 'nobody was asked, so the copies are still there' (Test-Path "$vault\vault.db")
