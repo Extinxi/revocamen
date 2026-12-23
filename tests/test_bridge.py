@@ -13,7 +13,7 @@ from conftest import windows, write
 from revocamen import bridge as module
 from revocamen.bridge import Bridge
 from revocamen.check import ModelGone
-from revocamen.tasks import Tasks
+from revocamen.tasks import AT_END, UNFINISHED, Tasks
 from revocamen.vault import Vault, VaultError
 
 HOSTILE = '<img src=x onerror=alert(1)>"\'&\u202e\n</script>'
@@ -24,6 +24,7 @@ OFFERED = {
     "claude_preview", "connect_claude", "disconnect_claude", "tasks", "count", "task", "facts",
     "check", "leave_out", "start_pasted", "end_pasted", "plan_undo", "plan_undo_restore", "undo", "restores",
     "storage_used", "plan_clean_up", "clean_up", "job", "stop",
+    "choices", "choose", "version", "open_guide", "visible_task",
 }  # fmt: skip
 
 
@@ -143,7 +144,7 @@ def test_wrong_input_never_gets_an_error_through(app: App, wrong: Any) -> None:
     needs = {
         "protect": 2, "leave_out": 2, "unprotect": 1, "bring_back": 1, "count": 1, "task": 1, "facts": 3,
         "check": 1, "end_pasted": 1, "plan_undo": 3, "plan_undo_restore": 1, "undo": 2,
-        "clean_up": 1, "job": 1,
+        "clean_up": 1, "job": 1, "choose": 2,
     }  # fmt: skip
     for name, number in needs.items():
         assert app.no(name, *[wrong] * number)
@@ -517,3 +518,91 @@ def test_errors_never_quote_the_system(
     monkeypatch.setattr(app.bridge._tasks, "list", fail)
     message = app.no("tasks")
     assert message and "secret" not in message
+
+
+def test_choices(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(module.startup, "available", lambda: False)
+    first = {"check_by_itself": True, "stay_open": True, "start_with_windows": None}
+    assert app.get("choices") == first
+    app.get("choose", "stay_open", False)
+    assert app.get("choices") == first | {"stay_open": False}
+    assert "installed" in app.no("choose", "start_with_windows", True)
+    for name, value in (("welcome_done", True), ("said_background", True), ("stay_open", 1)):
+        assert app.no("choose", name, value) == module.WRONG_INPUT
+    assert not app.get("overview")["welcome_done"]
+
+
+def test_start_with_windows(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = {"on": False}  # the real one is in the registry, which this must not touch
+    monkeypatch.setattr(module.startup, "available", lambda: True)
+    monkeypatch.setattr(module.startup, "is_on", lambda: state["on"])
+    monkeypatch.setattr(module.startup, "turn_on", lambda: state.update(on=True))
+    monkeypatch.setattr(module.startup, "turn_off", lambda: state.update(on=False))
+    assert app.get("choices")["start_with_windows"] is False
+    app.get("choose", "start_with_windows", True)
+    assert app.get("choices")["start_with_windows"] is True
+    app.get("choose", "start_with_windows", False)
+    assert app.get("choices")["start_with_windows"] is False
+
+
+def test_the_guide(app: App, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[Path] = []
+    guide = tmp_path / "guide.html"
+    monkeypatch.setattr(module, "GUIDE", guide)
+    monkeypatch.setattr(module.os, "startfile", opened.append, raising=False)
+    assert not app.get("version")["guide"]
+    app.no("open_guide")
+    guide.write_text("guide")
+    assert app.get("version")["guide"]
+    assert app.no("open_guide", "C:\\Windows\\notepad.exe") == module.WRONG_INPUT
+    assert opened == []
+    app.get("open_guide")
+    assert opened == [guide]
+
+
+def test_what_the_page_shows(app: App) -> None:
+    task = app.usual_task()
+    seen = app.get("visible_task", task)
+    assert seen == {
+        "version": app.get("task", task)["version"],
+        "settled": True,
+        "checked": False,
+        "checking": None,
+    }
+    app.model.wait.clear()
+    job = app.get("check", task)
+    assert app.get("visible_task", task)["checking"] == job
+    app.model.wait.set()
+    app.wait(job)
+    seen = app.get("visible_task", task)
+    assert seen["checked"] and seen["checking"] is None
+    assert app.bridge._on_page == task
+    assert app.get("visible_task", None) is None and app.bridge._on_page is None
+    for wrong in ("1", True, [1], 1.5, 99):
+        app.no("visible_task", wrong)
+
+
+def test_a_task_is_settled_when_its_copies_are_made(app: App) -> None:
+    since = time.time_ns()
+    app.protect()
+    task = app.tasks.start("claude-code", "do it", "session", "key")
+    assert not app.get("tasks")[0]["settled"] and app.bridge._ended_since(since) == []
+    (app.root / "extra.txt").write_bytes(b"new")
+    app.tasks.end(task, "done")
+    assert app.get("tasks")[0]["settled"]
+    version = app.get("task", task)["version"]
+    assert app.bridge._ended_since(since) == [(task, version)]
+    assert app.bridge._ended_since(time.time_ns()) == []
+
+    # As it looks while the hook is still copying.
+    with sqlite3.connect(app.vault.folder / "tasks.db") as db:
+        db.execute(
+            "UPDATE sides SET snapshot_id = NULL, problem = ? WHERE side = 'end'",
+            (f"{AT_END} {UNFINISHED}",),
+        )
+    assert not app.get("tasks")[0]["settled"] and not app.get("visible_task", task)["settled"]
+    assert app.bridge._ended_since(since) == []
+    # The hook was killed, so that copy won't come.
+    with sqlite3.connect(app.vault.folder / "tasks.db") as db:
+        db.execute("UPDATE tasks SET ended_ns = ended_ns - ?", (module.COPYING_NS + 10**9,))
+    assert app.get("tasks")[0]["settled"]

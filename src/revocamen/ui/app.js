@@ -54,6 +54,20 @@ const bytes = (n) => n < 1e6 ? `${Math.ceil(n / 1e3)} KB` : n < 1e9 ? `${(n / 1e
 const when = (ms) => new Date(ms).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
+// Waits 3 seconds, or until the window can be seen again.
+let wake = () => {};
+document.addEventListener('visibilitychange', () => wake());
+const pause = () => new Promise((done) => { wake = done; setTimeout(done, 3000); });
+
+// Does `work` every 3 seconds for as long as a page is open. Not while the window is hidden.
+async function keep(mine, work, atOnce = false) {
+  for (let first = atOnce; ; first = false) {
+    await (first ? wait(0) : pause());
+    if (mine !== visit) return;
+    if (!document.hidden) await work().catch(() => {}); // the next time may go well
+  }
+}
+
 function took(task) {
   if (task.ended_ms === null) return task.ending === 'not seen' ? 'end not seen' : 'still going on';
   const seconds = Math.round((task.ended_ms - task.started_ms) / 1000);
@@ -73,8 +87,9 @@ function path(text, old) {
 
 function note(kind, ...children) { return el('div', { className: `note ${kind}` }, ...children); }
 
-// Shows a job until it is done, and gives its result.
-async function follow(id, place) {
+// Shows a job until it is done, and gives its result. Gives null if `going` says that
+// nobody is looking any more. The job itself goes on.
+async function follow(id, place, going = () => true) {
   const words = el('p', { className: 'soft' }, 'Starting…');
   const line = el('progress', { 'aria-label': 'Progress' });
   const stop = button('Stop', async () => { await call('stop', id); });
@@ -82,6 +97,7 @@ async function follow(id, place) {
   place.replaceChildren(words, line, stop);
   try {
     for (;;) {
+      if (!going()) return null;
       const job = await call('job', id);
       if (job.state === 'done') return job.result;
       if (job.state !== 'running') throw new Error(job.message);
@@ -96,6 +112,7 @@ async function follow(id, place) {
 // Opens a page. `make` returns its nodes, and an error becomes the page.
 async function open(name, make) {
   const mine = ++visit;
+  call('visible_task', null).catch(() => {}); // the page of a task says its own right after
   menu(name);
   let nodes;
   try { nodes = await make(); } catch (error) {
@@ -141,7 +158,7 @@ function showWelcome(step = 1) {
         el('button', { type: 'button', className: 'do', disabled: !seen.folders.length, onclick: () => showWelcome(2) }, 'Next'))];
     if (step === 2) return [...top, ...await claude(seen, () => showWelcome(2)),
       el('div', { className: 'bar' }, button('Back', () => showWelcome(1)), button(seen.claude.connected ? 'Next' : 'Skip this', () => showWelcome(3), 'do'))];
-    return [...top, ...await model(() => showWelcome(3)),
+    return [...top, ...await model(() => showWelcome(3)), el('h2', {}, 'In the background'), ...await background(),
       el('div', { className: 'bar' }, button('Back', () => showWelcome(2)), button('Done', async () => { await call('finish_welcome'); status(); showTasks(); }, 'do'))];
   });
 }
@@ -208,33 +225,112 @@ async function model(again) {
   ];
 }
 
+// Three switches. What this copy of the program can't do isn't shown.
+async function background() {
+  const now = await call('choices');
+  const lines = [
+    ['check_by_itself', 'Check new tasks by itself', 'When a task ends, the local model looks at its changes. You get a notification if there are some you didn’t ask for.'],
+    ['stay_open', 'Keep running when I close the window', 'Revocamen goes on in the background. Quit it from the icon by the clock.'],
+    ['start_with_windows', 'Start with Windows', 'It starts in the background when you sign in.'],
+  ];
+  return lines.filter(([name]) => now[name] !== null).map(([name, title, text]) => {
+    const box = el('input', { type: 'checkbox', role: 'switch', checked: now[name], onchange: async () => {
+      const value = box.checked;
+      box.disabled = true;
+      try { await call('choose', name, value); } catch (error) { box.checked = !value; say(error.message); } finally { box.disabled = false; }
+    } });
+    return el('label', { className: 'setting switch' }, el('span', {}, title, el('span', { className: 'soft small' }, text)), box);
+  });
+}
+
 // --- Tasks
+
+const LATEST = 30; // rows that are looked at again every few seconds
 
 function showTasks() {
   return open('tasks', async () => {
-    const tasks = await call('tasks', 100);
-    if (!tasks.length) return [el('h1', {}, 'No tasks yet'),
-      el('p', { className: 'lead' }, 'Send Claude Code a request, and it shows up here when it is done. For another AI tool, paste your request first.'),
-      button('Paste a request', showPaste, 'do')];
     const mine = visit;
-    const rows = tasks.map((task) => {
-      const sum = el('span', { className: 'sum' });
-      const row = el('button', { type: 'button', className: 'task', onclick: () => showTask(task.id) },
-        el('span', { className: 'ask' }, task.requests[0]), sum,
-        el('span', { className: 'soft small' }, `${TOOLS[task.tool] || task.tool}, ${when(task.started_ms)}, ${took(task)}`),
-        el('span', { className: 'sum small' }, summary(task)));
-      const known = (changes) => { sum.textContent = changes === null ? 'Could not be compared' : changes ? many(changes, 'change') : 'No changes'; };
-      if (task.changes !== null) known(task.changes); else sum.textContent = '…';
-      return { task, known, row };
-    });
-    (async () => { // one at a time, because each may take a moment
-      for (const { task, known } of rows) {
-        if (mine !== visit) return;
-        if (task.changes === null) await call('count', task.id).then(known, () => known(null));
+    const tasks = await call('tasks', 100);
+    if (!tasks.length) {
+      keep(mine, async () => { if ((await call('tasks', 1)).length && mine === visit) showTasks(); });
+      return [el('h1', {}, 'No tasks yet'),
+        el('p', { className: 'lead' }, 'Send Claude Code a request, and it shows up here. For another AI tool, paste your request first.'),
+        button('Paste a request', showPaste, 'do')];
+    }
+    const lines = new Map(); // by task, the oldest first
+    const list = el('div', { className: 'tasks' });
+    // Rows are changed in place and never moved, so the focus and the scroll position stay.
+    function show(found) {
+      const oldest = found.length < LATEST ? 0 : found[found.length - 1].id;
+      const there = new Set(found.map((task) => task.id));
+      for (const [id, line] of lines) { // one that changed nothing leaves the list when it ends
+        if (id >= oldest && !there.has(id)) { line.row.remove(); lines.delete(id); }
       }
-    })();
-    return [el('div', { className: 'row space' }, el('h1', {}, 'Tasks'), button('Refresh', showTasks)), el('div', {}, rows.map((r) => r.row))];
+      const first = list.firstChild;
+      const was = first ? first.getBoundingClientRect().top : 0;
+      for (const task of [...found].reverse()) {
+        if (lines.has(task.id)) { lines.get(task.id).update(task); continue; }
+        const line = taskLine(task);
+        lines.set(task.id, line);
+        list.prepend(line.row);
+      }
+      if (first && page.scrollTop > 0) page.scrollTop += first.getBoundingClientRect().top - was;
+    }
+    let counting = false;
+    async function count() { // one at a time, because each may take a moment
+      if (counting) return;
+      counting = true;
+      for (const line of [...lines.values()].reverse()) {
+        if (mine !== visit) return;
+        await line.count();
+      }
+      counting = false;
+    }
+    show(tasks);
+    count();
+    keep(mine, async () => {
+      const found = await call('tasks', LATEST);
+      if (mine !== visit) return;
+      if (!found.length) { showTasks(); return; }
+      show(found);
+      count();
+    });
+    return [el('h1', {}, 'Tasks'), list];
   });
+}
+
+// One row of the list. `update` changes only what is different.
+function taskLine(task) {
+  const ask = el('span', { className: 'ask' });
+  const sum = el('span', { className: 'sum' });
+  const about = el('span', { className: 'soft small' });
+  const found = el('span', { className: 'sum small' });
+  const row = el('button', { type: 'button', className: 'task', onclick: () => showTask(task.id) }, ask, sum, about, found);
+  let number; // of changes. Not set until it is known, and null if they couldn't be compared
+  const put = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  function draw() {
+    put(ask, task.requests[0]);
+    put(sum, !task.settled || number === undefined ? '…' : number === null ? 'Could not be compared' : number ? many(number, 'change') : 'No changes');
+    put(about, `${task.automatic ? 'Looks like an automatic message, ' : ''}${TOOLS[task.tool] || task.tool}, ${when(task.started_ms)}, ${took(task)}`);
+    const word = task.settled ? summary(task) : el('span', {});
+    if (found.textContent !== word.textContent) found.replaceChildren(word);
+  }
+  function update(now) {
+    if (now.version !== task.version) number = undefined;
+    task = now;
+    if (now.changes !== null) number = now.changes;
+    draw();
+  }
+  async function count() {
+    if (number !== undefined || !task.settled) return;
+    const { version } = task;
+    const answer = await call('count', task.id).catch(() => null);
+    if (version !== task.version) return;
+    number = answer;
+    draw();
+  }
+  update(task);
+  return { row, update, count };
 }
 
 function summary(task) {
@@ -247,13 +343,41 @@ function summary(task) {
 
 function showTask(id) {
   return open('tasks', async () => {
+    const mine = visit;
     const task = await call('task', id);
     const place = el('div', { role: 'status' });
     const ticked = new Set();
-    const over = task.ended_ms !== null || task.ending === 'not seen';
+    const over = task.settled;
+    const tell = el('span', { className: 'row', role: 'status' });
+    let check = null; // the button
+    let touched = false; // whether the person has ticked or unticked something
+    let busy = false; // whether a job is being followed on this page
+    let told = '';
+    // Shows the page again with what is new. Ticks that the person made are never thrown
+    // away, so then it only says that there is something new.
+    function renew(text) {
+      if (mine !== visit || text === told) return;
+      if (!touched) { showTask(id); return; }
+      told = text;
+      tell.replaceChildren(text, button('Show it', () => showTask(id), 'link'));
+    }
+    async function look() {
+      const now = await call('visible_task', id);
+      if (mine !== visit || busy || !now.settled) return;
+      if (!over || now.version !== task.version) { renew('This task has changed.'); return; }
+      if (task.checked) return;
+      if (now.checked) { renew('The check is done.'); return; }
+      if (now.checking === null || !check) return;
+      busy = check.disabled = true;
+      try {
+        if (await follow(now.checking, place, () => mine === visit)) renew('The check is done.');
+      } catch { /* It failed or was stopped, so the task stays unchecked. */ } finally { busy = check.disabled = false; }
+    }
+    keep(mine, look, true);
     const count = el('span', { className: 'soft', 'aria-live': 'polite' });
     const undo = button('Undo the ones I ticked', async () => showPlan(await call('plan_undo', id, task.version, [...ticked]), () => showTask(id)), 'do');
     const update = () => { count.textContent = ticked.size ? `${many(ticked.size, 'change')} ticked` : 'Tick what you want to undo'; undo.disabled = !ticked.size || !over; };
+    const touch = () => { touched = true; update(); };
 
     const top = [
       el('div', { className: 'soft small' }, el('button', { type: 'button', className: 'link', onclick: showTasks }, '← All tasks')),
@@ -262,18 +386,29 @@ function showTask(id) {
     ];
     const unknown = task.folders.flatMap((folder) => folder.unknown.map((item) => ({ ...item, folder: folder.path })));
     const lost = unknown.filter((item) => item.path === '');
-    const problems = [...new Set([...task.problems, ...lost.map((item) => `${item.folder}: ${item.reason}`)])];
+    const going = task.ended_ms === null; // only means something if it isn't over
+    const known = over ? [...task.problems, ...lost.map((item) => `${item.folder}: ${item.reason}`)] : going ? task.problems : [];
+    const problems = [...new Set(known)];
     if (problems.length) top.push(note('alarm', el('p', {}, 'Not everything is known about this task:'), el('ul', {}, problems.map((text) => el('li', {}, text)))));
+    if (task.automatic) top.push(note('', el('p', {}, 'This looks like a message that was sent automatically, not by you. Claude Code doesn’t say which ones are.')));
     if (task.overlaps.length) top.push(note('doubt', el('p', {}, 'Another task ran at the same time, so some of these changes may be from that one.')));
     const skipped = unknown.filter((item) => item.path !== '');
     if (skipped.length) top.push(el('details', { className: 'note' }, el('summary', {}, `${many(skipped.length, 'place')} not saved, so changes there are not shown`),
       el('ul', {}, skipped.slice(0, 200).map((item) => el('li', {}, `${item.path}: ${item.reason}`)))));
 
-    if (!over) return [...top, el('p', {}, 'The work is still going on. The changes are shown when it is done.'),
-      task.tool === 'pasted' ? button('The work is done', async () => { await follow(await call('end_pasted', id), place); showTask(id); }, 'do') : button('Look again', () => showTask(id)), place];
+    if (!over) return [...top,
+      el('p', {}, going ? 'The work is still going on. The changes show up here when it is done.' : 'The work is done. What changed is being saved, and shows up here in a moment.'),
+      going && task.tool === 'pasted' ? button('The work is done', async () => {
+        busy = true;
+        try { await follow(await call('end_pasted', id), place); } finally { busy = false; }
+        showTask(id);
+      }, 'do') : null, place].filter(Boolean);
     if (!task.changes.length) return [...top, lost.length ? el('p', {}, 'The changes can’t be shown.') : el('p', {}, 'Nothing changed in your protected folders.')];
 
-    const check = button(task.checked ? 'Check again' : 'Check what I asked for', async () => { await follow(await call('check', id), place); showTask(id); }, task.checked ? 'plain' : 'do');
+    check = button(task.checked ? 'Check again' : 'Check what I asked for', async () => {
+      busy = true;
+      try { await follow(await call('check', id), place); renew('The check is done.'); } finally { busy = false; }
+    }, task.checked ? 'plain' : 'do');
     top.push(el('div', { className: 'row' }, check, task.checked ? el('span', { className: 'soft small' }, 'The local model can be wrong. Read the list before you undo.')
       : el('span', { className: 'soft small' }, 'The local model on this PC looks at each change. It takes about a minute.')), place);
 
@@ -286,8 +421,8 @@ function showTask(id) {
     update();
     const several = task.folders.length > 1;
     return [...top, ...groups.filter(([, changes]) => changes.length).map(([title, changes, wide]) =>
-      group(title, changes, wide, (change) => row(task, change, ticked, update, several))),
-      el('div', { className: 'bar' }, count, undo)];
+      group(title, changes, wide, (change) => row(task, change, ticked, touch, several))),
+      el('div', { className: 'bar' }, count, tell, undo)];
   });
 }
 
@@ -393,6 +528,8 @@ function showResult(result) {
         return files.length ? el('section', {}, el('h2', {}, `${title} (${files.length.toLocaleString()})`), el('ul', { className: 'files' },
           files.slice(0, 500).map((f) => el('li', {}, path(f.path), f.reason ? el('div', { className: 'soft small' }, f.reason) : null)))) : null;
       }),
+      result.folders && result.folders.length ? el('section', {}, el('h2', {}, `Empty folders removed (${result.folders.length.toLocaleString()})`),
+        el('ul', { className: 'files' }, result.folders.slice(0, 500).map((name) => el('li', {}, path(name))))) : null,
       el('div', { className: 'bar' },
         el('span', { className: 'row' }, (result.restores || []).map((id) => button('Undo this undo', async () => showPlan(await call('plan_undo_restore', id), showTasks)))),
         button('Go to your tasks', showTasks, 'do')),
@@ -420,7 +557,7 @@ function showPaste() {
 
 function showSettings() {
   return open('settings', async () => {
-    const [seen, used, undos] = await Promise.all([call('overview'), call('storage_used'), call('restores')]);
+    const [seen, used, undos, about] = await Promise.all([call('overview'), call('storage_used'), call('restores'), call('version')]);
     const place = el('div', { role: 'status' });
     const age = el('select', { 'aria-label': 'How old' }, [[30, '30 days'], [90, '90 days'], [180, '6 months'], [365, 'a year']].map(([days, text]) => el('option', { value: days }, text)));
     age.value = '90';
@@ -436,13 +573,14 @@ function showSettings() {
       el('h2', {}, 'Protected folders'), ...folders(seen, showSettings),
       el('h2', {}, 'Claude Code'), ...await claude(seen, showSettings),
       el('h2', {}, 'Local model'), ...await model(showSettings),
+      el('h2', {}, 'In the background'), ...await background(),
       el('h2', {}, 'Saved copies'),
       el('p', {}, `${bytes(used.bytes)} in ${many(used.copies, 'copy', 'copies')}`, used.oldest_ms ? `, the oldest from ${when(used.oldest_ms)}.` : '.'),
       el('p', { className: 'soft small' }, 'They are in ', el('code', {}, used.place), '. Only you can open them. The two newest copies of each folder always stay.'),
       el('div', { className: 'row' }, clean, age), place,
       ...(undos.length ? [el('h2', {}, 'Earlier undos'), el('ul', { className: 'files' }, undos.slice(0, 10).map((undo) => el('li', { className: 'row space' },
         el('span', {}, `${when(undo.done_ms)}, ${undo.folder}`), button('Take it back', async () => showPlan(await call('plan_undo_restore', undo.id), showSettings)))))] : []),
-      el('p', {}),
+      el('p', { className: 'soft small about' }, `Revocamen ${about.version} `, about.guide ? button('Read the guide', () => call('open_guide'), 'link') : null),
     ];
   });
 }

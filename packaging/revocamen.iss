@@ -17,7 +17,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
-AppMutex=RevocamenIsRunning
+; No AppMutex: it is looked at when the installer starts, before PrepareToInstall can ask
+; the app to quit. The code below looks at the same name and says the same words.
 OutputDir=..\dist
 OutputBaseFilename=Revocamen-{#Version}-setup
 SetupIconFile=..\docs\assets\raven.ico
@@ -44,8 +45,50 @@ Name: "{autodesktop}\Revocamen"; Filename: "{app}\Revocamen.exe"; Tasks: desktop
 Filename: "{app}\Revocamen.exe"; Description: "Open Revocamen"; Flags: postinstall nowait skipifsilent
 
 [Code]
-// Before any file goes: take our lines out of Claude Code's settings, or it would try to
-// start a program that isn't there at every request. Then ask about the saved copies.
+// The app may be running in the background, where nobody sees it. It ends when it is asked
+// to, unless it is saving files. Versions before 1.0 don't know --quit, and would take it
+// for the name of a folder.
+procedure AskToQuit;
+var
+  Code: Integer;
+  App: String;
+  VersionMS, VersionLS: Cardinal;
+begin
+  App := ExpandConstant('{app}\Revocamen.exe');
+  if CheckForMutexes('RevocamenIsRunning') and GetVersionNumbers(App, VersionMS, VersionLS) then
+    if (VersionMS shr 16) >= 1 then
+      Exec(App, '--quit', '', SW_SHOW, ewWaitUntilTerminated, Code);
+end;
+
+// Whether the app has ended. If not, the person is asked to close it, as AppMutex would.
+// Without anybody to ask, the answer is no.
+function HasEnded(Words: String): Boolean;
+begin
+  AskToQuit;
+  Result := True;
+  while Result and CheckForMutexes('RevocamenIsRunning') do
+    Result := SuppressibleMsgBox(Words, mbError, MB_OKCANCEL, IDCANCEL) = IDOK;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Words: String;
+begin
+  Words := FmtMessage(SetupMessage(msgSetupAppRunningError), ['Revocamen']);
+  if HasEnded(Words) then
+    Result := ''
+  else
+    Result := Words;
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := HasEnded(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['Revocamen']));
+end;
+
+// Before any file goes: --disconnect takes our lines out of Claude Code's settings, or it
+// would try to start a program that isn't there at every request. It also takes away the
+// value that starts Revocamen with Windows. Then ask about the saved copies.
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Code: Integer;

@@ -1,13 +1,19 @@
 # Builds dist/Revocamen, with the app and the small program that Claude Code starts:
 #     python -m PyInstaller packaging/revocamen.spec
 # Two programs share one folder, and nothing is unpacked at start, so the hook starts fast.
+import sys
 from pathlib import Path
+
+sys.path.insert(0, SPECPATH)
+from make_guide import make
 
 ROOT = Path(SPECPATH).parent
 SOURCE = ROOT / "src"
 DATA = [
     (str(SOURCE / "revocamen" / "ui"), "revocamen/ui"),
     (str(SOURCE / "revocamen" / "prompts"), "revocamen/prompts"),
+    (str(ROOT / "docs" / "assets" / "raven.ico"), "revocamen"),  # for the icon by the clock
+    (str(make()), "revocamen"),  # guide.html
 ]
 ICON = str(ROOT / "docs" / "assets" / "raven.ico")
 

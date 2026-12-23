@@ -11,7 +11,7 @@
     change('0:3', 'created', 'Photos/Summer/index.html', 'needed', 'A page that shows the sorted folders.'),
     ...Array.from({ length: 24 }, (_, n) => change(`0:${n + 4}`, 'moved', `Photos/Summer/0${6 + n % 3} ${['June', 'July', 'August'][n % 3]}/holiday-${String(n + 1).padStart(2, '0')}.jpg`, 'asked', 'It moves a summer photo to the folder of its month.', { old_path: `Photos/holiday-${String(n + 1).padStart(2, '0')}.jpg` })),
   ];
-  const base = { tool: 'claude-code', ending: 'done', overlaps: [], problems: [] };
+  const base = { tool: 'claude-code', ending: 'done', overlaps: [], problems: [], version: '1/2', settled: true };
   const list = [
     { ...base, id: 4, requests: ['Sort my summer photos into one folder per month'], started_ms: now - 6e5, ended_ms: now - 4.6e5, changes: 28, not_asked: 2, unsure: 1 },
     { ...base, id: 3, requests: ['make the prices in the cart show two decimals'], started_ms: now - 9e6, ended_ms: now - 8.9e6, changes: 3, not_asked: 0, unsure: 0 },
@@ -24,6 +24,9 @@
   const answers = {
     overview: () => ({ folders: welcome ? [] : [folder], suggested: welcome ? [{ pick: 'd', path: 'C:\\Users\\Kim\\Documents' }, { pick: 'e', path: 'C:\\Users\\Kim\\Desktop' }] : [], claude: { connected: !welcome, problem: '' }, welcome_done: !welcome, running: [] }),
     model_ready: () => true, finish_welcome: () => null, pick: () => null,
+    choices: () => ({ check_by_itself: true, stay_open: true, start_with_windows: false }), choose: () => null,
+    version: () => ({ version: '1.0.0', guide: true }), open_guide: () => null,
+    visible_task: (id) => id === null ? null : ({ version: '1/2', settled: true, checked: id === 4 || id === 3, checking: null }),
     tasks: () => list, count: () => null,
     claude_preview: () => ({ file: 'C:\\Users\\Kim\\.claude\\settings.json', command: ['Revocamen.exe', 'hook'] }),
     task: (id) => ({ ...list.find((t) => t.id === id), version: '1/2', checked: id === 4 || id === 3, folders: [{ path: folder.path, unknown: id === 1 ? [{ path: '', reason: 'No copy has been made since the task.' }] : [] }], changes: id === 1 ? [] : id === 4 ? changes : changes.slice(4, 7) }),

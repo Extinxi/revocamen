@@ -16,13 +16,14 @@ import os
 import re
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from revocamen import claude_code, storage
+from revocamen import __version__, claude_code, startup, storage
 from revocamen.changes import Change, ChangeSet, path_key
 from revocamen.check import NO_MODEL, Finding, Model, Progress, check
 from revocamen.describe import EMPTIED, Description, describe
@@ -30,13 +31,23 @@ from revocamen.jobs import Busy, Job, Jobs
 from revocamen.memory import Memory
 from revocamen.restore import Plan, Step, apply, bring_back, plan
 from revocamen.scan import plain_path
-from revocamen.tasks import Folder, Task, Tasks
+from revocamen.tasks import AT_END, UNFINISHED, Folder, Task, Tasks
 from revocamen.vault import Vault, VaultError
 
 MOST_TASKS = 200
 MOST_REQUEST = 200_000  # characters of a pasted request
 MOST_FACTS = 40  # changes described in one call
 DEFAULT_LIMIT = 500 * 1024 * 1024  # larger files are left out unless the person says so
+
+# What the person can choose, and what counts until they do. Kept in `memory`.
+CHOICES = {"check_by_itself": True, "stay_open": True}
+WITH_WINDOWS = "start_with_windows"  # a choice too, but Windows itself keeps it
+
+GUIDE = Path(__file__).with_name("guide.html")  # only there in the installed program
+
+MOST_WATCHED = 50  # the newest tasks, which are looked at every few seconds
+# After this long, copies that a task still waits for were cut off and won't come.
+COPYING_NS = 10 * 60 * 1_000_000_000
 
 # Claude Code sends some messages by itself, and its hooks don't say which. These are the
 # marks that such messages are known to begin with. A person can also paste one, so it is
@@ -158,6 +169,8 @@ class Bridge:
         self._picked: dict[str, Path] = {}
         self._undos: dict[str, _Undo] = {}
         self._clean_ups: dict[str, storage.CleanUp] = {}
+        self._checking: dict[int, int] = {}  # the task that each check is about, by job
+        self._on_page: int | None = None  # the task that the page shows
 
     # --- Start and settings
 
@@ -180,6 +193,62 @@ class Bridge:
     @_safe
     def finish_welcome(self) -> None:
         self._memory.choose("welcome_done", True)
+
+    @_safe
+    def choices(self) -> dict[str, bool | None]:
+        """What the person chose about working in the background. None stands for what
+        isn't possible in this copy of the program."""
+        with_windows = startup.is_on() if startup.available() else None
+        return {name: self._choice(name) for name in CHOICES} | {WITH_WINDOWS: with_windows}
+
+    @_safe
+    def choose(self, name: str, value: bool) -> None:
+        """Turn one of `choices` on or off."""
+        name = _text(name)
+        if not isinstance(value, bool):
+            raise _Refused(WRONG_INPUT)
+        if name in CHOICES:
+            self._memory.choose(name, value)
+        elif name != WITH_WINDOWS:
+            raise _Refused(WRONG_INPUT)
+        elif not startup.available():
+            raise _Refused("Only the installed program can start with Windows.")
+        elif value:
+            startup.turn_on()
+        else:
+            startup.turn_off()
+
+    @_safe
+    def version(self) -> dict[str, Any]:
+        """The version, and whether there is a guide to open."""
+        return {"version": __version__, "guide": GUIDE.is_file()}
+
+    @_safe
+    def open_guide(self) -> None:
+        """Open the guide in the person's browser."""
+        if not GUIDE.is_file():
+            raise _Refused("The guide isn't here. Only the installed program has it.")
+        os.startfile(GUIDE)
+
+    @_safe
+    def visible_task(self, task_id: int | None) -> dict[str, Any] | None:
+        """Take note of the task that the page shows now, or None for another page.
+
+        Returns how far that task is, without comparing any files, so that the page can
+        ask every few seconds. `checking` is the job that checks it right now."""
+        # Set first, so that two calls right after each other end in the right order.
+        self._on_page = None if task_id is None else _number(task_id)
+        if task_id is None:
+            return None
+        task = self._find_task(task_id)
+        version = _version(self._tasks.snapshots(task.id))
+        running = [job.id for job in self._jobs.running() if self._checking.get(job.id) == task.id]
+        return {
+            "version": version,
+            "settled": _settled(task),
+            "checked": self._memory.answers(task.id, version) is not None,
+            "checking": running[0] if running else None,
+        }
 
     @_safe
     def model_ready(self) -> bool:
@@ -275,6 +344,8 @@ class Bridge:
             found.append(
                 self._task(task)
                 | {
+                    "version": version,
+                    "settled": _settled(task),
                     "changes": self._memory.count(task.id, version),
                     "not_asked": _count(answers, "not_asked"),
                     "unsure": _count(answers, "unsure"),
@@ -316,6 +387,7 @@ class Bridge:
         ]
         return self._task(opened.task) | {
             "version": opened.version,
+            "settled": _settled(opened.task),
             "checked": checked,
             "folders": [
                 {
@@ -343,7 +415,9 @@ class Bridge:
     @_safe
     def check(self, task_id: int) -> int:
         """Start to ask the local model about a task."""
-        opened = self._open(task_id)
+        return self._start_check(self._open(task_id))
+
+    def _start_check(self, opened: _Opened) -> int:
         if opened.task.ended_ns is None and opened.task.ending != "not seen":
             raise _Refused("This task has not ended yet. Check it when it is done.")
 
@@ -367,7 +441,9 @@ class Bridge:
             self._memory.save_answers(opened.task.id, opened.version, findings)
             return {"task": opened.task.id}
 
-        return self._jobs.start("check", "check", work)
+        job_id = self._jobs.start("check", "check", work)
+        self._checking[job_id] = opened.task.id
+        return job_id
 
     @_safe
     def start_pasted(self, request: str) -> int:
@@ -528,6 +604,56 @@ class Bridge:
         for job in self._jobs.running():
             self._jobs.stop(job.id)
 
+    def _choice(self, name: str) -> bool:
+        return bool(self._memory.choice(name, CHOICES[name]))
+
+    def _first_time(self, name: str) -> bool:
+        """Whether this is asked for the first time ever. Remembers that it was."""
+        if self._memory.choice(name, False):
+            return False
+        self._memory.choose(name, True)
+        return True
+
+    def _lanes(self) -> set[str]:
+        """The kinds of work that are running."""
+        return {job.lane for job in self._jobs.running()}
+
+    def _job_state(self, job_id: int) -> str:
+        job = self._jobs.get(job_id)
+        return "failed" if job is None else job.state
+
+    def _stop_job(self, job_id: int) -> None:
+        self._jobs.stop(job_id)
+
+    def _model_is_ready(self) -> bool:
+        return self._model().ready()
+
+    def _ended_since(self, since_ns: int) -> list[tuple[int, str]]:
+        """The tasks that ended after a moment and aren't checked, with their versions. The
+        one that ended first comes first. Not those whose end wasn't seen, or whose copies
+        are still being made."""
+        found = []
+        for task in self._tasks.list(MOST_WATCHED):
+            if task.ended_ns is None or task.ended_ns <= since_ns or not _settled(task):
+                continue
+            version = _version(self._tasks.snapshots(task.id))
+            if self._memory.answers(task.id, version) is None:
+                found.append((task.ended_ns, task.id, version))
+        return [(task_id, version) for _, task_id, version in sorted(found)]
+
+    def _begin_check(self, task_id: int) -> tuple[int, str] | None:
+        """Start a check that nobody asked for. Returns the job and the version it is about,
+        or None if nothing changed. Raises Busy if another check is running."""
+        opened = self._open(task_id)
+        self._count_changes(opened)
+        if not opened.changes():
+            return None
+        return self._start_check(opened), opened.version
+
+    def _not_asked(self, task_id: int, version: str) -> int:
+        """How many changes nobody asked for, by the answers for this version."""
+        return _count(self._memory.answers(task_id, version), "not_asked") or 0
+
     def _job(self, job: Job) -> dict[str, Any]:
         state = job.state  # read first: once it isn't "running", the rest stays as it is
         return {
@@ -687,6 +813,16 @@ def _shown(path: Path) -> str:
 def _version(pairs: dict[Path, tuple[int | None, int | None]]) -> str:
     """Names the snapshots that a task's changes are worked out from."""
     return ",".join(f"{before or '-'}/{after or '-'}" for before, after in pairs.values())
+
+
+def _settled(task: Task) -> bool:
+    """Whether a task has ended and the copies at its end are finished. Until then, its
+    changes aren't known, and looking at them would say that something went wrong."""
+    if task.ended_ns is None:
+        return task.ending == "not seen"
+    if time.time_ns() - task.ended_ns > COPYING_NS:
+        return True
+    return not any(problem.endswith(f"{AT_END} {UNFINISHED}") for problem in task.problems)
 
 
 def _light(change: Change) -> Description:
