@@ -2,7 +2,7 @@
 
 Each one is done when its check passes on Windows, not when the code is written.
 
-1. **Vault and scan.** Copy, list and read back a folder. *Check:* 10,000 files, empty files, long paths, non-English names, read-only and locked files, and a junction to another folder all behave as designed; every hash matches.
+1. **Vault and scan (built, in review).** Copy, list and read back a folder. *Check:* 10,000 files, empty files, long paths, non-English names, read-only and locked files, and a junction to another folder all behave as designed; every hash matches.
 2. **Restore.** Plan, conflicts, undo of an undo. *Check:* every kind of change is reversed exactly, a restore interrupted halfway loses nothing, and paths outside the folder are refused.
 3. **Tasks.** Watcher, Claude Code hooks, pasted requests. *Check:* a file changed only by a command, one changed by a subagent and one outside the project are all linked to the right task.
 4. **Checker.** Rules, local model, test set. *Check:* on hidden cases, it beats the path-words rule on both finding unrequested changes and false alarms.

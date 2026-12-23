@@ -1,7 +1,7 @@
 name: tests
 on:
   push:
-    branches: [main]
+    branches: [main, "milestone-*"]
   pull_request:
 permissions:
   contents: read

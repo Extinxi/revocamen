@@ -38,7 +38,7 @@ protected folders ──watcher + scan──▶ vault ────────�
 
 - **Python 3.13, SQLite, FastAPI, and a web interface shown in a desktop window with pywebview.** The checker and its tests are the heart of the project and fit Python best. PyInstaller and Inno Setup make the installer.
 - **Real copies in the vault.** Contents are stored once per hash. Compression waits until disk use is a measured problem.
-- **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later.
+- **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later. The vault refuses a folder that holds other files, because making it private would change who can open them.
 - **No admin rights in the first version.**
 - **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Goose is next: its hooks pass the request, tool, path and command in much the same way, and it runs local models. Whether they work on Windows still needs a test.
 - **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
@@ -73,7 +73,7 @@ File contents and paths are untrusted text and may contain instructions aimed at
 
 ## Limits to tell users
 
-Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, and anything changed before the first copy finished.
+Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, empty folders, extra data streams attached to a file, an edit that keeps a file's size and sets its old date back, and anything changed before the first copy finished.
 
 ## Open questions
 

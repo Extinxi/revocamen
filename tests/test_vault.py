@@ -1,0 +1,506 @@
+import hashlib
+import itertools
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+from conftest import locked, windows, write
+
+from revocamen import scan as scan_module
+from revocamen import vault as vault_module
+from revocamen.scan import long_path
+from revocamen.vault import Vault, VaultError
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    folder = tmp_path / "root"
+    folder.mkdir()
+    return folder
+
+
+@pytest.fixture
+def vault(tmp_path: Path) -> Vault:
+    return Vault(tmp_path / "vault")
+
+
+def contents(vault: Vault, snapshot_id: int) -> dict[str, bytes]:
+    return {p: vault.read(e.sha256) for p, e in vault.entries(snapshot_id).items()}
+
+
+def leftovers(tmp_path: Path) -> list[str]:
+    return os.listdir(tmp_path / "vault" / "incoming")
+
+
+def damage(vault: Vault, sha256: str) -> None:
+    """Change one byte of a stored content, keeping its size."""
+    with open(vault._content_path(sha256), "r+b") as file:
+        first = file.read(1)
+        file.seek(0)
+        file.write(bytes([first[0] ^ 1]))
+
+
+def test_every_kind_of_file_reads_back_exactly(
+    vault: Vault, root: Path, tmp_path: Path
+) -> None:
+    files = {
+        "plain.txt": b"hello",
+        "empty": b"",
+        "same as plain.txt": b"hello",
+        "blåbær ÆØÅ/🎉.txt": "æøå 🎉".encode(),
+        "/".join(["folder-" + "x" * 43] * 6) + "/deep.txt": b"deep",
+        "large.bin": os.urandom(3 * 1024 * 1024 + 7),
+    }
+    for path, data in files.items():
+        write(root / path, data)
+    snapshot_id = vault.snapshot(root, "first")
+    assert vault.skipped(snapshot_id) == {}
+    assert contents(vault, snapshot_id) == files
+    for path, entry in vault.entries(snapshot_id).items():
+        assert entry.size == len(files[path])
+        assert entry.mtime_ns == os.stat(long_path(root / path)).st_mtime_ns
+    assert leftovers(tmp_path) == []
+
+
+@windows
+def test_name_that_is_not_valid_text(vault: Vault, root: Path) -> None:
+    write(root / "odd\ud800.txt", b"odd")
+    assert contents(vault, vault.snapshot(root)) == {"odd\ud800.txt": b"odd"}
+
+
+def test_unchanged_files_are_not_copied_again(
+    vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "a.txt", b"one")
+    first = vault.snapshot(root)
+
+    def fail(self: Vault, path: str) -> None:
+        raise AssertionError("a file was copied")
+
+    monkeypatch.setattr(Vault, "_store", fail)
+    second = vault.snapshot(root)
+    assert second != first
+    assert vault.entries(second) == vault.entries(first)
+
+
+def test_file_dated_close_to_the_snapshot_is_checked_again(
+    vault: Vault, root: Path
+) -> None:
+    path = root / "a.txt"
+    path.write_bytes(b"one")
+    date = path.stat().st_mtime_ns
+    vault.snapshot(root)
+    path.write_bytes(b"two")
+    os.utime(path, ns=(date, date))  # as if both edits fell in one clock tick
+    assert contents(vault, vault.snapshot(root)) == {"a.txt": b"two"}
+
+
+def test_edit_in_place_does_not_change_the_saved_copy(vault: Vault, root: Path) -> None:
+    path = write(root / "a.txt", b"before")
+    first = vault.snapshot(root)
+    with open(path, "r+b") as file:
+        file.write(b"after!")
+    second = vault.snapshot(root)
+    assert contents(vault, first) == {"a.txt": b"before"}
+    assert contents(vault, second) == {"a.txt": b"after!"}
+
+
+def test_read_only_file(vault: Vault, root: Path) -> None:
+    path = write(root / "fixed.txt", b"keep")
+    path.chmod(0o444)
+    try:
+        assert contents(vault, vault.snapshot(root)) == {"fixed.txt": b"keep"}
+        assert not os.access(path, os.W_OK)
+    finally:
+        path.chmod(0o644)
+
+
+@windows
+def test_locked_file_is_skipped_then_saved_once_free(vault: Vault, root: Path) -> None:
+    write(root / "busy.txt", b"busy")
+    write(root / "free.txt", b"free")
+    with locked(root / "busy.txt"):
+        first = vault.snapshot(root)
+    assert contents(vault, first) == {"free.txt": b"free"}
+    assert "locked" in vault.skipped(first)["busy.txt"]
+    second = vault.snapshot(root)
+    assert contents(vault, second) == {"busy.txt": b"busy", "free.txt": b"free"}
+
+
+@windows
+def test_junction_is_listed_as_skipped(
+    vault: Vault, root: Path, tmp_path: Path, junction
+) -> None:
+    write(tmp_path / "outside" / "private.txt", b"not yours")
+    junction(root / "link", tmp_path / "outside")
+    snapshot_id = vault.snapshot(root)
+    assert vault.entries(snapshot_id) == {}
+    assert vault.skipped(snapshot_id) == {"link": scan_module.LINK_REASON}
+    assert (tmp_path / "outside" / "private.txt").read_bytes() == b"not yours"
+
+
+def edit_while_copying(monkeypatch: pytest.MonkeyPatch, versions) -> None:
+    """Overwrite each file with the next version right after a chunk is copied."""
+    original = vault_module.read_once
+
+    def read_and_edit(path, write_chunk=lambda chunk: None):
+        def write_then_edit(chunk: bytes) -> None:
+            write_chunk(chunk)
+            version = next(versions, None)
+            if version is not None:
+                Path(path).write_bytes(version)
+
+        return original(path, write_then_edit)
+
+    monkeypatch.setattr(vault_module, "read_once", read_and_edit)
+
+
+def test_file_that_changes_once_while_copied_is_retried(
+    vault: Vault, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "a.txt", b"first")
+    edit_while_copying(monkeypatch, iter([b"second version"]))
+    snapshot_id = vault.snapshot(root)
+    assert contents(vault, snapshot_id) == {"a.txt": b"second version"}
+    assert leftovers(tmp_path) == []
+
+
+def test_file_that_keeps_changing_is_skipped(
+    vault: Vault, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "a.txt", b"first")
+    edit_while_copying(monkeypatch, (b"x" * n for n in itertools.count(10)))
+    snapshot_id = vault.snapshot(root)
+    assert vault.entries(snapshot_id) == {}
+    assert vault.skipped(snapshot_id) == {"a.txt": scan_module.CHANGING_REASON}
+    assert leftovers(tmp_path) == []
+
+
+def test_failed_write_to_the_vault_stops_the_snapshot(
+    vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "a.txt", b"one")
+
+    def disk_full(file) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(vault_module, "_flush_to_disk", disk_full)
+    with pytest.raises(OSError):
+        vault.snapshot(root)
+    with pytest.raises(VaultError):
+        vault.entries(1)
+
+
+CRASH = """
+import os, sqlite3, sys
+from pathlib import Path
+from revocamen import vault
+from revocamen.vault import Vault
+
+step, folder, root = sys.argv[1:]
+if step == "copying":
+    def half(path, write):
+        write(b"half")
+        os._exit(9)
+    vault.read_once = half
+elif step == "published":
+    publish = Vault._publish
+    def publish_and_die(self, temp, sha256):
+        publish(self, temp, sha256)
+        os._exit(9)
+    Vault._publish = publish_and_die
+elif step == "saving the list":
+    class Dying(sqlite3.Connection):
+        def executemany(self, sql, rows):
+            super().executemany(sql, rows)
+            os._exit(9)
+    Vault._connect = lambda self: sqlite3.connect(self._db, factory=Dying)
+Vault(Path(folder)).snapshot(Path(root))
+"""
+
+
+@pytest.mark.parametrize("step", ["copying", "published", "saving the list"])
+def test_crash_leaves_no_partial_snapshot(
+    vault: Vault, root: Path, tmp_path: Path, step: str
+) -> None:
+    write(root / "a.txt", b"one")
+    first = vault.snapshot(root)
+    write(root / "b.txt", b"two")
+    write(root / "c.txt", b"three")
+
+    source = str(Path(vault_module.__file__).parents[1])
+    crashed = subprocess.run(
+        [sys.executable, "-c", CRASH, step, str(tmp_path / "vault"), str(root)],
+        env={**os.environ, "PYTHONPATH": source},
+    )
+    assert crashed.returncode == 9
+
+    reopened = Vault(tmp_path / "vault")
+    assert contents(reopened, first) == {"a.txt": b"one"}
+    with pytest.raises(VaultError):
+        reopened.entries(first + 1)
+    second = reopened.snapshot(root)
+    assert contents(reopened, second) == {
+        "a.txt": b"one",
+        "b.txt": b"two",
+        "c.txt": b"three",
+    }
+
+
+def test_two_snapshots_at_once(vault: Vault, root: Path, tmp_path: Path) -> None:
+    files = {f"{n}.txt": f"content {n % 20}".encode() for n in range(200)}
+    for path, data in files.items():
+        write(root / path, data)
+    vaults = [vault, Vault(tmp_path / "vault")]
+    with ThreadPoolExecutor(2) as pool:
+        ids = list(pool.map(lambda v: v.snapshot(root), vaults))
+    assert ids[0] != ids[1]
+    for snapshot_id in ids:
+        assert vault.skipped(snapshot_id) == {}
+        assert contents(vault, snapshot_id) == files
+
+
+def test_damaged_content_is_refused(vault: Vault, root: Path, tmp_path: Path) -> None:
+    write(root / "a.txt", b"saved")
+    vault.snapshot(root)
+    damage(vault, sha(b"saved"))
+    target = write(tmp_path / "target" / "a.txt", b"current")
+    with pytest.raises(VaultError, match="damaged"):
+        vault.read(sha(b"saved"))
+    with pytest.raises(VaultError, match="damaged"):
+        vault.copy_to(sha(b"saved"), target)
+    assert target.read_bytes() == b"current"
+    assert os.listdir(target.parent) == ["a.txt"]
+
+
+def test_missing_content_is_reported_then_saved_again(vault: Vault, root: Path) -> None:
+    write(root / "a.txt", b"saved")
+    vault.snapshot(root)
+    os.unlink(vault._content_path(sha(b"saved")))
+    with pytest.raises(VaultError, match="missing"):
+        vault.read(sha(b"saved"))
+    assert contents(vault, vault.snapshot(root)) == {"a.txt": b"saved"}
+
+
+def test_copy_to_replaces_and_creates_files(
+    vault: Vault, root: Path, tmp_path: Path
+) -> None:
+    write(root / "a.txt", b"saved")
+    vault.snapshot(root)
+    target = write(tmp_path / "target" / "a.txt", b"current, and longer")
+    vault.copy_to(sha(b"saved"), target)
+    assert target.read_bytes() == b"saved"
+    assert os.listdir(target.parent) == ["a.txt"]
+
+    deep = tmp_path / "/".join(["folder-" + "x" * 43] * 6)
+    os.makedirs(long_path(deep))
+    vault.copy_to(sha(b"saved"), deep / "new.txt")
+    with open(long_path(deep / "new.txt"), "rb") as file:
+        assert file.read() == b"saved"
+
+
+def test_vault_and_protected_folder_must_be_separate(tmp_path: Path) -> None:
+    folder = tmp_path / "folder"
+    vault = Vault(folder / "vault")
+    inner = folder / "vault" / "inner"
+    inner.mkdir()
+    for root in (folder, folder / "vault", inner):
+        with pytest.raises(VaultError, match="separate"):
+            vault.snapshot(root)
+    beside = folder / "vault-2"  # shares the start of the name only
+    beside.mkdir()
+    vault.snapshot(beside)
+
+
+@windows
+def test_vault_reached_through_a_junction_is_refused(tmp_path: Path, junction) -> None:
+    vault = Vault(tmp_path / "folder" / "vault")
+    junction(tmp_path / "alias", tmp_path / "folder")
+    with pytest.raises(VaultError, match="separate"):
+        vault.snapshot(tmp_path / "alias")
+
+
+def test_bad_hash_and_unknown_snapshot_are_refused(vault: Vault) -> None:
+    with pytest.raises(VaultError):
+        vault.read("../../vault.db")
+    with pytest.raises(VaultError):
+        vault.entries(99)
+    with pytest.raises(VaultError):
+        vault.skipped(99)
+
+
+def test_files_left_out_of_a_snapshot_are_listed(vault: Vault, root: Path) -> None:
+    write(root / "small.txt", b"1234")
+    write(root / "big.txt", b"12345")
+    write(root / "cache" / "x.txt", b"x")
+    first = vault.snapshot(root, excluded=["cache"], max_file_bytes=4)
+    assert contents(vault, first) == {"small.txt": b"1234"}
+    assert set(vault.skipped(first)) == {"big.txt", "cache"}
+    # The limits belong to one snapshot. The next one saves everything.
+    second = vault.snapshot(root)
+    assert set(vault.entries(second)) == {"small.txt", "big.txt", "cache/x.txt"}
+    assert vault.skipped(second) == {}
+
+
+EVERY_USER = "S-1-5-32-545"  # the "Users" group, shortened to BU by Windows
+
+
+def icacls(*arguments: str) -> None:
+    subprocess.run(["icacls", *arguments], check=True, capture_output=True)
+
+
+def who_has_access(folder: Path, tmp_path: Path) -> list[set[str]]:
+    """The accounts named in the access rules of `folder` and of each item in it, read
+    with icacls so that the check doesn't depend on the code it checks."""
+    saved = tmp_path / "access.txt"
+    icacls(str(folder), "/save", str(saved), "/T")
+    lines = saved.read_bytes().decode("utf-16-le").splitlines()
+    return [set(re.findall(r";([^;)]+)\)", line)) for line in lines if line.startswith("D:")]
+
+
+def only_user_and_system() -> set[str]:
+    user = vault_module._current_user_sid()
+    return {"LA" if user.endswith("-500") else user, "SY"}
+
+
+@windows
+def test_new_vault_is_private(vault: Vault, root: Path, tmp_path: Path) -> None:
+    write(root / "a.txt", b"secret")
+    vault.snapshot(root)
+    access = who_has_access(tmp_path / "vault", tmp_path)
+    # The vault, vault.db, objects, objects/ab, the stored file, and incoming.
+    assert len(access) == 6
+    assert all(accounts == only_user_and_system() for accounts in access)
+
+
+@windows
+def test_open_vault_folder_is_made_private(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "a.txt", b"secret")
+    folder = tmp_path / "vault"
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_module, "_make_private", lambda folder: None)
+        first = Vault(folder).snapshot(root)
+    icacls(str(folder), "/grant", f"*{EVERY_USER}:(OI)(CI)R")
+    assert all("BU" in accounts for accounts in who_has_access(folder, tmp_path))
+
+    vault = Vault(folder)
+    access = who_has_access(folder, tmp_path)
+    assert len(access) == 6
+    assert all(accounts == only_user_and_system() for accounts in access)
+    assert contents(vault, first) == {"a.txt": b"secret"}
+
+
+def test_folder_with_other_files_is_refused_and_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    photo = write(tmp_path / "photos" / "2026" / "a.jpg", b"mine")
+
+    def fail(folder: str) -> None:
+        raise AssertionError("the access rules were touched")
+
+    monkeypatch.setattr(vault_module, "_make_private", fail)
+    with pytest.raises(VaultError, match="empty folder"):
+        Vault(tmp_path / "photos")
+    assert os.listdir(tmp_path / "photos") == ["2026"]
+    assert photo.read_bytes() == b"mine"
+
+
+def test_vault_opens_after_a_crash_while_it_was_created(root: Path, tmp_path: Path) -> None:
+    (tmp_path / "vault" / "objects").mkdir(parents=True)
+    write(root / "a.txt", b"one")
+    vault = Vault(tmp_path / "vault")
+    assert contents(vault, vault.snapshot(root)) == {"a.txt": b"one"}
+
+
+@windows
+def test_vault_does_not_open_if_the_tools_are_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(vault_module, "_system_folder", lambda: str(tmp_path))
+    with pytest.raises(VaultError, match="private"):
+        Vault(tmp_path / "vault")
+    assert os.listdir(tmp_path / "vault") == []
+
+
+@windows
+def test_vault_does_not_open_if_the_folder_stays_open_to_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault_module._current_user_sid()  # remembered, so only icacls is replaced below
+    monkeypatch.setattr(vault_module, "_run_system_tool", lambda *arguments: b"")
+    with pytest.raises(VaultError, match="private"):
+        Vault(tmp_path / "vault")
+    assert os.listdir(tmp_path / "vault") == []
+
+
+@windows
+def test_private_vault_is_not_changed_again(
+    vault: Vault, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*arguments: str) -> bytes:
+        raise AssertionError("a system tool was run")
+
+    monkeypatch.setattr(vault_module, "_run_system_tool", fail)
+    Vault(tmp_path / "vault")
+
+
+USER = "S-1-5-21-1-2-3-1001"
+OTHER = "S-1-5-21-1-2-3-1002"
+PRIVATE = f"D:PAI(A;OICI;FA;;;{USER})(A;OICI;FA;;;SY)"
+
+
+@pytest.mark.parametrize(
+    ("rules", "private"),
+    [
+        (f"O:{USER}{PRIVATE}", True),
+        (f"O:BA{PRIVATE}", True),
+        (f"O:{OTHER}{PRIVATE}", False),
+        (f"O:{USER}{PRIVATE}(A;OICI;FR;;;BU)", False),
+        (f"O:{USER}{PRIVATE.replace('PAI', 'AI')}", False),
+        (f"O:{USER}{PRIVATE.replace(USER, OTHER)}", False),
+        (f"O:{USER}D:NO_ACCESS_CONTROL", False),
+        ("", False),
+    ],
+)
+def test_which_access_rules_count_as_private(
+    monkeypatch: pytest.MonkeyPatch, rules: str, private: bool
+) -> None:
+    monkeypatch.setattr(vault_module, "_access_rules", lambda folder: rules)
+    assert vault_module._is_private("anywhere", USER) is private
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows uses access rules instead")
+def test_vault_folder_mode_on_other_systems(vault: Vault, tmp_path: Path) -> None:
+    assert stat.S_IMODE(os.stat(tmp_path / "vault").st_mode) == 0o700
+
+
+def test_ten_thousand_small_files(vault: Vault, root: Path) -> None:
+    started = time.perf_counter()
+    files = {f"{n % 100}/{n}.txt": f"file {n} ".encode() * 200 for n in range(10_000)}
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda item: write(root / item[0], item[1]), files.items()))
+
+        first = vault.snapshot(root)
+        entries = vault.entries(first)
+        assert vault.skipped(first) == {}
+        assert {p: e.sha256 for p, e in entries.items()} == {
+            p: sha(data) for p, data in files.items()
+        }
+        # read() checks each hash and raises if the stored bytes don't match it.
+        list(pool.map(lambda entry: vault.read(entry.sha256), entries.values()))
+
+    second = vault.snapshot(root)
+    assert vault.entries(second) == entries
+    assert time.perf_counter() - started < 60
