@@ -40,7 +40,7 @@ from revocamen.scan import (
     read_once,
     real_path,
 )
-from revocamen.vault import WAIT, Vault, VaultError, set_rules
+from revocamen.vault import WAIT, Vault, VaultError, has_own_rules, lets_in_more, set_rules
 
 CHANGED_REASON = "It changed after it was last checked, so it was left alone"
 FULL_REASON = "The disk was full before its turn came"
@@ -108,8 +108,9 @@ class _Want:
     action: Action
     entry: Entry
     after: Entry | None
-    unsure: str = ""  # why a removal needs a yes even if nothing has changed
+    unsure: str = ""  # why this needs a yes even if nothing has changed
     moved_to: Entry | None = None  # where the task left the file that was here
+    swapped: bool = False  # what is here now is another saved file
 
     @property
     def key(self) -> str:
@@ -144,9 +145,9 @@ def plan(
     move, give both its old and its new path. Unknown paths never get a step; `compare`
     lists them.
 
-    A new file that is older than the task is a conflict: the task may have moved it here
-    from a place that isn't saved. If something that `before_id` skipped is no longer
-    there in `after_id`, every removal is one, for the same reason.
+    A file that is older than the task but new in its place is a conflict: the task may
+    have moved it here from a place that isn't saved. If something that `before_id`
+    skipped is no longer there in `after_id`, every removal is one, for the same reason.
 
     Raises VaultError if a snapshot doesn't exist, the snapshots are of different
     folders, a chosen path has no known change, or the folder has become a link to
@@ -404,21 +405,31 @@ def _wanted(vault: Vault, before_id: int, after_id: int) -> list[_Want]:
     lost = UNSAVED_REASON if _lost_sight_of(vault, before_id, after_id) else ""
     started_ns, note = vault.about(before_id)
     saved_files = {entry.file_id for entry in vault.entries(before_id).values()}
+
+    def is_older(after: Entry) -> bool:
+        # A file that is older than the task but new in this place was moved here from a
+        # place that isn't saved, unless its ID shows that it was saved under another
+        # name. Files that a restore put back don't count: Windows gives a file the old
+        # date if one with its name was there seconds before.
+        older = after.born_ns is not None and after.born_ns < started_ns
+        return older and after.file_id not in saved_files and note != BEFORE_NOTE
+
     for change in changes:
         before, after = change.before, change.after
         same_file = before and after and path_key(before.path) == path_key(after.path)
         if before:
             in_place, moved_to = (after, None) if same_file else (None, after)
-            writes.append(_Want("write", before, in_place, moved_to=moved_to))
+            # Another file may have been moved over this one. Many programs also save by
+            # putting a new file in place, and Windows can give that one the old file's
+            # creation date. But then its content was written during the task.
+            replaced = same_file and after.file_id != before.file_id
+            foreign = replaced and after.mtime_ns < started_ns and is_older(after)
+            reason = OLDER_REASON if foreign else ""
+            swapped = replaced and after.file_id in saved_files
+            writes.append(_Want("write", before, in_place, reason, moved_to, swapped))
         if after and not same_file:
-            # A new file that is older than the task was moved here from a place that
-            # isn't saved, unless its ID shows that it was saved under another name.
-            # Files that a restore put back don't count: Windows gives a file the old
-            # date if one with its name was there seconds before.
-            older = after.born_ns is not None and after.born_ns < started_ns
-            older = older and before is None and after.file_id not in saved_files
-            older = older and note != BEFORE_NOTE
-            removals.append(_Want("remove", after, after, OLDER_REASON if older else lost))
+            foreign = before is None and is_older(after)
+            removals.append(_Want("remove", after, after, OLDER_REASON if foreign else lost))
     return [
         *sorted(writes, key=lambda want: want.entry.path),
         *sorted(removals, key=lambda want: want.entry.path),
@@ -473,9 +484,11 @@ def _judge(want: _Want, now: Entry | None) -> tuple[State, str]:
         return "conflict", "It was deleted after the task"
     if after is None:
         return "conflict", "Another file was put in its place after the task"
-    if now.sha256 == after.sha256:
-        return "ready", ""
-    return "conflict", "It was changed after the task"
+    if now.sha256 != after.sha256:
+        return "conflict", "It was changed after the task"
+    if want.unsure:
+        return "conflict", want.unsure
+    return "ready", ""
 
 
 def _judge_all(
@@ -531,8 +544,8 @@ def _any_holds(top: str, paths: list[str], sha256: str | None) -> bool:
 
 
 def _rules_for(want: _Want, saved: Mapping[str, Entry]) -> str | None:
-    """The access rules for a file that is put back, or None for those of the file in its
-    place. Rules that somebody changed after the task are newer work, so they stay."""
+    """The access rules for a file that is put back, or None if they are unknown. Rules
+    that somebody changed after the task are newer work, so they stay."""
     if want.moved_to:
         moved = saved.get(path_key(want.moved_to.path))
         if moved and moved.rules is not None and moved.rules != want.moved_to.rules:
@@ -541,10 +554,14 @@ def _rules_for(want: _Want, saved: Mapping[str, Entry]) -> str | None:
     if here is None or here.rules is None:
         return want.entry.rules
     if want.after is None:  # the task had left no file here, so this one is newer
-        newer = os.name == "nt" and here.rules != ""
+        newer = os.name == "nt" and has_own_rules(here.rules)
     else:
         newer = here.rules != want.after.rules
-    return None if newer else want.entry.rules
+        if not newer and not want.swapped and want.entry.rules is not None:
+            # Somebody may have made it private during the task. If the task made it more
+            # open, that is undone.
+            newer = not lets_in_more(here.rules, want.entry.rules)
+    return here.rules if newer else want.entry.rules
 
 
 def _put_back(

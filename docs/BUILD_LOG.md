@@ -37,6 +37,10 @@ What was done, why, and what was learned. Newest first.
   - Files in a deleted private folder came back open to others. Snapshots now store the access rules of folders too.
   - Rules that were changed after a move didn't stay.
   - Two protected folders, one inside the other, could be restored at the same time. The second one is now refused.
+- A fourth review, before merging, found six more. All six could be reproduced:
+  - A file of the user's own, moved by the task over a saved one, was replaced without asking. It now needs a yes.
+  - Files that only inherited their rules could come back more open in three cases: their folder was made again by the task, it was made private after the task, or the file had come from a private folder. Snapshots now store inherited rules too, and a file never comes back open to more people than those rules allow.
+  - Two are left as known limits, below.
 - The new tests also caught a mistake by the lead: unchanged files in subfolders lost their saved access rules.
 - 2,142 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
 - A second independent review, this time of restore, found six problems. The lead reproduced four. One needs a case-sensitive folder, and one doesn't happen on this PC. Fixed, each with its own test:
@@ -46,9 +50,9 @@ What was done, why, and what was learned. Newest first.
   - A yes to overwrite also covered versions the user had never seen.
   - `bring_back` said nothing about files it could not put back.
 - While checking those fixes, the lead found two more: a file that its owner had made private, before or after the task, could be opened again by an undo. Access rules are now read at every snapshot, and rules changed after the task stay.
-- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test. Sixteen more were weakened after the later reviews. The tests missed one, which now has a test.
+- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test. 22 more were weakened after the later reviews. The tests missed three, which now have tests.
 - Not tested: a disk that is really full, a power cut, real OneDrive folders, network folders and a second real Windows user.
-- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A change to access rules alone is not shown as a change. A copy of an old file, made by the task from a place that isn't saved, looks like the task's own file.
+- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A change to access rules alone is not shown as a change. A copy of an old file, made by the task from a place that isn't saved, looks like the task's own file, and so does a file that the user makes in the folder while the task runs. If the rules of a folder couldn't be read, only the first file put back into it says so.
 
 ## 2026-12-23: Milestone 1, vault and scan
 

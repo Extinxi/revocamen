@@ -462,18 +462,19 @@ def test_copy_to_leaves_the_target_alone_if_its_access_rules_cannot_be_kept(
 
 
 @windows
-def test_only_access_rules_of_a_files_own_are_saved_and_never_old_ones(
+def test_access_rules_are_saved_and_never_old_ones(
     vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write(root / "usual.txt", b"one")
     keep_to_owner(write(root / "private.txt", b"two"))
     icacls(str(write(root / "shared.txt", b"three")), "/grant", f"*{EVERY_USER}:R")
     first = vault.entries(vault.snapshot(root))
-    assert first["usual.txt"].rules == ""
+    usual = first["usual.txt"].rules
+    assert usual is not None and not vault_module.has_own_rules(usual)
     private = first["private.txt"].rules
     assert private is not None  # GitHub's machine adds rules for its own administrators
     assert private.startswith(f"D:P(A;;FA;;;{user_name()})") and "BU" not in private
-    assert first["shared.txt"].rules == "D:(A;;FR;;;BU)"
+    assert first["shared.txt"].rules and "(A;;FR;;;BU)" in first["shared.txt"].rules
 
     def fail(*_: object) -> None:
         raise AssertionError("a file was read again")
@@ -518,7 +519,7 @@ def test_rules_of_another_file_are_never_saved_with_a_private_one(
     found = vault.entries(snapshot)
     assert contents(vault, snapshot)["shared.txt"] == b"a secret"
     assert found["shared.txt"].rules and "D:P" in found["shared.txt"].rules
-    assert found["private.txt"].rules == ""
+    assert found["private.txt"].rules and "D:P" not in found["private.txt"].rules
 
 
 def test_access_rules_do_not_count_when_entries_are_compared() -> None:

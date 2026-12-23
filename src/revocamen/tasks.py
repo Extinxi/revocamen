@@ -196,8 +196,9 @@ class Tasks:
         `excluded` holds paths relative to it. For a folder that is already protected,
         the new limits replace the old ones.
 
-        Raises VaultError if it overlaps the vault or another protected folder, and OSError if it can't be listed or
-        the vault can't be written to. It is then not protected, or keeps its old limits.
+        Raises VaultError if it overlaps the vault or another protected folder, and
+        OSError if it can't be listed or the vault can't be written to. It is then not
+        protected, or keeps its old limits.
         """
         folder = Folder(Path(plain_path(real_path(path))), tuple(excluded), max_file_bytes)
         key = path_key(long_path(folder.path))

@@ -42,8 +42,8 @@ class Entry:
     # The disk's own number for the file. It only helps to notice that another file has
     # taken this name. A restored file gets a new one, so it doesn't count in "==".
     file_id: int | None = field(default=None, compare=False)
-    # The file's own access rules as text, "" if it only has those of its folder, or
-    # None if nobody read them. They don't count in "==" either: undo is about content,
+    # The file's access rules as text, with those it inherited, or None if nobody read
+    # them. They don't count in "==" either: undo is about content,
     # and a change to the rules alone is not shown as a change.
     rules: str | None = field(default=None, compare=False)
     # When the file was made. Windows keeps this when a file is moved or renamed, so it

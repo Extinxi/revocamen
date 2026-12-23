@@ -48,7 +48,8 @@ protected folders ──────scan──────▶ vault ────
 - **The model sets the labels, and the rules guard it.** On 20 cases it had never seen, no unasked change got past it as fine, and 4 of its 27 flags were false. See the [build log](BUILD_LOG.md).
 - **One restore or snapshot of a folder at a time**, across programs. A protected folder can't lie inside another.
 - **Access rules are saved with files and folders**, so that undo never opens a private file to others. Rules changed after the task stay.
-- **A new file that is older than the task needs a yes before undo removes it.** It was probably moved in from a place that isn't saved.
+- **A file that is older than the task but new in its place needs a yes before undo removes or replaces it.** It was probably moved in from a place that isn't saved.
+- **Files that the user makes while a task runs look like the task's own.** The app must say so before an undo.
 
 ## Checker
 

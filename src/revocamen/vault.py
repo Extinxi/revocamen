@@ -79,7 +79,7 @@ TABLES = {"snapshots", "files", "folders", "skipped"}
 # Paths are stored as bytes because Windows allows names that aren't valid text.
 # Dates and file IDs are stored as text because they can be too large for SQLite.
 # `root` is for showing, `root_key` for finding the folder whatever its letter case.
-# `rules` is empty for a file that only inherits, and NULL if they couldn't be read.
+# `rules` of a file holds inherited ones too. NULL means that they couldn't be read.
 # `folders` holds only folders with rules of their own, or whose rules couldn't be read.
 # All in one transaction, so that a crash leaves either nothing or a whole list.
 SCHEMA = f"""
@@ -396,9 +396,10 @@ class Vault:
         """Write a stored content to `target`, replacing the file if there is one.
 
         The new file gets its access rules before any content, from the first of these
-        that has any: `rules`, as saved in an Entry; the file `rules_from`, if it has
-        rules of its own; the folder. The default for `rules_from` is `target` itself. A
-        caller that renames the new file over another one must name that one here.
+        that exists: `rules`, as saved in an Entry; the file `rules_from`; the folder.
+        The default for `rules_from` is `target` itself. A caller that renames the new
+        file over another one must name that one here. If the folder would let in anybody
+        that those rules don't, the file shuts them out.
 
         Returns nothing. Raises VaultError if the content is missing or damaged or the
         access rules can't be set, and OSError if `target` can't be written: its folder
@@ -411,8 +412,8 @@ class Vault:
         digest = hashlib.sha256()
         try:
             with self._open(sha256) as source, open(temp, "xb") as out:
-                if rules:
-                    set_rules(temp, rules)
+                if rules is not None:
+                    _give_rules(temp, rules)
                 else:
                     keep_rules(example, temp)
                 while chunk := source.read(CHUNK):
@@ -488,7 +489,7 @@ class Vault:
 
         def rules_of_today(path: str) -> Entry | str:
             full = _full_path(top, path)
-            rules = _saved_rules(full)
+            rules = _file_rules(full)
             entry = entries[path]
             # The rules were read by name, so make sure it is still the same file.
             with suppress(OSError):
@@ -553,7 +554,7 @@ class Vault:
             with open(temp, "xb") as out:
                 sha256, info = read_once(path, out.write)
                 _flush_to_disk(out)
-            rules = _saved_rules(path)
+            rules = _file_rules(path)
             # The rules were read by name, so make sure it is still the same file.
             try:
                 named = os.lstat(path)
@@ -784,8 +785,8 @@ def _full_path(top: str, path: str) -> str:
 
 
 def _saved_rules(path: str) -> str | None:
-    """A file's or folder's own access rules as text for the vault: "" if it only has those of its
-    folder, or None if they can't be read. On other systems, the file mode."""
+    """A folder's own access rules as text for the vault: "" if it only has those of the
+    folder above, or None if they can't be read. On other systems, the mode."""
     if os.name != "nt":
         try:
             return f"{stat.S_IMODE(os.lstat(path).st_mode):o}"
@@ -797,12 +798,81 @@ def _saved_rules(path: str) -> str | None:
     protected, granted = _own_rules(rules)
     if not protected and not granted:
         return ""
-    return "D:" + "P" * protected + "".join(f"({rule})" for rule in granted)
+    return _rules_text(protected, granted)
+
+
+def _file_rules(path: str) -> str | None:
+    """All access rules of a file as text for the vault, or None if they can't be read.
+    Those marked ID came from a folder, and not always the one it is in now: a moved file
+    keeps them. On other systems, the file mode."""
+    if os.name != "nt":
+        return _saved_rules(path)
+    rules = _access_rules(path)
+    if not rules:
+        return None
+    protected, _ = _own_rules(rules)
+    return _rules_text(protected, _each_rule(rules))
+
+
+def _give_rules(target: str, rules: str) -> None:
+    """Give a new, empty file the access rules from an Entry.
+
+    The file also inherits from its folder, which may have changed since. If that would
+    let in anybody the saved rules don't, the file stops inheriting and keeps only what
+    both allow, besides what this user, the administrators and the system could do.
+    Raises VaultError if that fails.
+    """
+    if os.name != "nt":
+        set_rules(target, rules)
+        return
+    protected, own = _own_rules(rules)
+    if protected or own:
+        set_rules(target, _rules_text(protected, own))
+    now_text = _access_rules(target)
+    if not now_text:
+        raise _rules_not_set()
+    if not lets_in_more(now_text, rules):
+        return
+    saved, now = _rule_list(rules), _rule_list(now_text)
+    kept = [rule for rule in dict.fromkeys(now + saved) if not rule.startswith("A")]
+    kept += [
+        rule
+        for rule in dict.fromkeys(saved)
+        if rule.startswith("A") and (not _is_for_others(rule) or rule in now)
+    ]
+    user = _user_in_rules()
+    if not any(rule.startswith("A") and rule.split(";")[5] == user for rule in kept):
+        kept.append(f"A;;FA;;;{user}")
+    set_rules(target, _rules_text(True, kept))
+
+
+def lets_in_more(rules: str, than: str) -> bool:
+    """Whether a file with `rules` may be open to somebody that `than` shuts out. This
+    user, the administrators and the system don't count. When in doubt, it says yes."""
+    if os.name != "nt":
+        return bool(int(rules, 8) & ~int(than, 8))
+    here, there = _rule_list(rules), _rule_list(than)
+    return any(_is_for_others(rule) and rule not in there for rule in here) or any(
+        not rule.startswith("A") and rule not in here for rule in there
+    )
+
+
+def _rule_list(rules: str) -> list[str]:
+    return [_not_inherited(rule) for rule in _each_rule(rules)]
+
+
+def _is_for_others(rule: str) -> bool:
+    return rule.startswith("A") and rule.split(";")[5] not in {_user_in_rules(), "SY", "BA"}
+
+
+def _user_in_rules() -> str:
+    sid = _current_user_sid()
+    return "LA" if sid.endswith("-500") else sid  # Windows shortens that account
 
 
 def set_rules(target: str, rules: str) -> None:
-    """Give the file or folder `target` access rules from an Entry or `folder_rules`, and read them back.
-    Raises VaultError if that fails."""
+    """Give the file or folder `target` rules of its own, as in `folder_rules`, and read
+    them back. Raises VaultError if that fails."""
     if os.name != "nt":
         try:
             os.chmod(target, int(rules, 8))
@@ -842,29 +912,48 @@ def set_rules(target: str, rules: str) -> None:
 
 
 def keep_rules(source: str, target: str) -> None:
-    """Give the file `target` the access rules of the file `source`, if there is one
-    and it has any of its own. Raises VaultError if that fails."""
+    """Give the new file `target` the access rules of the file `source`, if there is one.
+    Raises VaultError if that fails."""
     try:
         info = os.lstat(source)
     except FileNotFoundError:
         return
     if not stat.S_ISREG(info.st_mode):
         return
-    rules = _saved_rules(source)
+    rules = _file_rules(source)
     if rules is None:
         raise _rules_not_set()
-    if rules:
-        set_rules(target, rules)
+    _give_rules(target, rules)
+
+
+def has_own_rules(rules: str) -> bool:
+    """Whether a file with these rules, from an Entry, has any besides inherited ones."""
+    return _own_rules(rules) != (False, [])
 
 
 def _own_rules(rules: str) -> tuple[bool, list[str]]:
     """Whether the folder's rules are shut out, and the rules that aren't inherited."""
-    flags, _, granted = rules.partition("D:")[2].partition("(")
-    each = granted.removesuffix(")").split(")(") if granted else []
-    # The second part of a rule holds its flags, and ID means inherited.
-    return "P" in flags, [
-        rule for rule in each if "ID" not in rule.partition(";")[2].partition(";")[0]
-    ]
+    flags = rules.partition("D:")[2].partition("(")[0]
+    return "P" in flags, [rule for rule in _each_rule(rules) if rule == _not_inherited(rule)]
+
+
+def _each_rule(rules: str) -> list[str]:
+    granted = rules.partition("D:")[2].partition("(")[2]
+    return granted.removesuffix(")").split(")(") if granted else []
+
+
+def _not_inherited(rule: str) -> str:
+    """The rule without the mark that says it came from a folder: ID, in its second part."""
+    kind, _, rest = rule.partition(";")
+    flags, _, rest = rest.partition(";")
+    pairs = [flags[i : i + 2] for i in range(0, len(flags), 2)]
+    if "ID" not in pairs:
+        return rule
+    return f"{kind};{''.join(pair for pair in pairs if pair != 'ID')};{rest}"
+
+
+def _rules_text(protected: bool, rules: list[str]) -> str:
+    return "D:" + "P" * protected + "".join(f"({rule})" for rule in rules)
 
 
 def _is_private(folder: str, user: str, inherited_as: str = "OICI") -> bool:

@@ -874,12 +874,14 @@ def test_restored_file_keeps_its_own_access_rules(
     names = ("private.env", "shared.txt", "usual.txt")
     for name in names:
         write(root / name, b"one")
+    before = access_rules(root / "shared.txt", tmp_path)
     first = vault.snapshot(root)
     for name in names:
         write(root / name, b"one, edited")
     keep_to_owner(root / "private.env")
     icacls(str(root / "shared.txt"), "/grant", f"*{EVERY_USER}:W")  # besides inherited ones
     rules = {name: access_rules(root / name, tmp_path) for name in names}
+    rules["shared.txt"] = before  # the task may not leave it more open than it was
 
     report = run(root, vault, plan(vault, first, vault.snapshot(root)))
     assert statuses(report) == dict.fromkeys(names, "restored")
@@ -940,15 +942,15 @@ def test_private_file_comes_back_with_the_access_rules_it_was_saved_with(
             erase(root, "private.txt")
             erase(root, "usual.txt")
         if task == "remade":
-            write(root / "private.txt", b"open to all users")
+            # Written now. With an old date it would look like a file that was moved here.
+            (root / "private.txt").write_bytes(b"open to all users")
         report = run(root, vault, plan(vault, first, vault.snapshot(root)))
     assert set(statuses(report).values()) <= {"restored", "removed"}
     assert {result.reason for result in report.results} == {""}
     assert tree(root) == before
     assert access_rules(root / "private.txt", tmp_path) == rules
     assert who_has_access(root / "private.txt", tmp_path) == [{user_name()}]
-    if task != "swapped":  # there, the private file's rules were in the way
-        assert "BU" in who_has_access(root / "usual.txt", tmp_path)[0]
+    assert "BU" in who_has_access(root / "usual.txt", tmp_path)[0]
 
 
 @windows
@@ -1004,6 +1006,91 @@ def test_files_of_a_private_folder_do_not_come_back_open(
         report = run(root, vault, plan(vault, first, vault.snapshot(root)))
     assert {(result.status, result.reason) for result in report.results} == {("restored", "")}
     assert access_rules(private, tmp_path) == rules
+
+
+def only_owner_and_system(place: Path, tmp_path: Path) -> bool:
+    return who_has_access(place, tmp_path)[0] <= {user_name(), "SY", "BA", "OW"}
+
+
+@windows
+@pytest.mark.parametrize(
+    "case",
+    [
+        "folder made again",
+        "folder made again for others",
+        "came from a private folder",
+        "folder made private",
+    ],
+)
+def test_file_that_only_inherited_never_comes_back_more_open(
+    vault: Vault, root: Path, tmp_path: Path, case: str
+) -> None:
+    icacls(str(root), "/grant", f"*{EVERY_USER}:(OI)(CI)R")
+    user = vault_module._current_user_sid()
+
+    def make_private(folder: Path) -> None:
+        folder.mkdir(exist_ok=True)
+        icacls(str(folder), "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F")
+
+    path = "a/secret.txt"
+    if case == "folder made again":
+        make_private(root / "a")
+        write(root / path, b"a secret")
+        first = vault.snapshot(root)
+        erase_folder(tmp_path, root / "a")
+        (root / "a").mkdir()
+        second = vault.snapshot(root)
+    elif case == "folder made again for others":
+        write(root / path, b"a secret")
+        first = vault.snapshot(root)
+        erase_folder(tmp_path, root / "a")
+        make_private(root / "a")
+        icacls(str(root / "a"), "/grant", "*S-1-5-11:(OI)(CI)R")  # not who had it before
+        second = vault.snapshot(root)
+    elif case == "came from a private folder":
+        make_private(tmp_path / "elsewhere")
+        write(tmp_path / "elsewhere" / "secret.txt", b"a secret")
+        (root / "a").mkdir()
+        os.rename(tmp_path / "elsewhere" / "secret.txt", root / path)
+        first = vault.snapshot(root)
+        (root / path).write_bytes(b"by the task")
+        second = vault.snapshot(root)
+    else:
+        write(root / path, b"a secret")
+        first = vault.snapshot(root)
+        os.rename(root / "a", root / "b")
+        second = vault.snapshot(root)
+        make_private(root / "b")
+        assert only_owner_and_system(root / "b" / "secret.txt", tmp_path)
+    report = run(root, vault, plan(vault, first, second))
+    assert statuses(report)[path] == "restored"
+    assert (root / path).read_bytes() == b"a secret"
+    assert only_owner_and_system(root / path, tmp_path)
+
+
+@windows
+def test_old_file_that_was_moved_over_a_saved_one_is_not_replaced_without_a_yes(
+    vault: Vault, root: Path
+) -> None:
+    write(root / "drafts" / "report.txt", b"a draft from long ago")
+    write(root / "report.txt", b"old report")
+    for name in ("saved by a program.txt", "saved in another way.txt"):
+        write(root / name, b"one")
+    first = vault.snapshot(root, excluded=["drafts"])
+    os.replace(root / "drafts" / "report.txt", root / "report.txt")
+    (root / "new.tmp").write_bytes(b"two")  # how many programs save a file
+    os.replace(root / "new.tmp", root / "saved by a program.txt")
+    (root / "new.tmp").write_bytes(b"two")
+    os.unlink(root / "saved in another way.txt")
+    os.rename(root / "new.tmp", root / "saved in another way.txt")  # gets the old date
+    todo = plan(vault, first, vault.snapshot(root, excluded=["drafts"]))
+    report = run(root, vault, todo)
+    assert statuses(report) == {
+        "report.txt": "skipped",
+        "saved by a program.txt": "restored",
+        "saved in another way.txt": "restored",
+    }
+    assert (root / "report.txt").read_bytes() == b"a draft from long ago"
 
 
 @windows
