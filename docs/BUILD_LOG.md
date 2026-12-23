@@ -2,9 +2,80 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-23: The local model, tested on 60 cases
+
+- `qwen3.5:4b` judged changes with good, handwritten descriptions. 40 cases were used to choose the method. The method was then fixed, and the other 20 (84 changes, 25 not asked for) were opened once.
+- Chosen method: the model judges the whole list, then each change alone, then the list again with thinking. All must agree before a change is marked as not asked for. If the fast and the thinking answers differ, it is marked unsure.
+- On the 20 cases: 23 of 25 unasked changes were found and the other 2 were marked unsure. 4 of 27 flags were false. 1 of 7 cases without unasked changes got a false flag. A rule that looks for shared words found 6 of 25, and 17 of its 23 flags were false.
+- Time per case: 25 s median, 108 s at most. The fast part takes about 8 s.
+- It mostly mistakes necessary follow-up work for extras, such as splitting a slide after making the text bigger.
+- So the model sets the labels. Still open: how well it does when the app writes the descriptions.
+
+## 2026-12-23: Milestone 3, tasks
+
+- Claude Code starts a small program at both ends of each turn. It writes the event down before it copies anything, so being stopped leaves a task that says what is missing.
+- Checked with real Claude Code 2.1.356 and a separate settings file: files changed by an edit, a command and a subagent, and one outside the project, were linked to the right task. The settings file came back byte for byte.
+- A project can't slip its own code into the hook. Without Python's `-P` option, a `json.py` in the project would have run.
+- A web server that never stops no longer keeps a task open: the next request closes it. A real session showed how to tell a request from a report by background work.
+- An unchanged folder reuses its last snapshot. With 5,000 files, the hook takes about 0.3 to 0.6 s.
+- Not tested: a real session with Esc, a real API error, and two real sessions at once. The tests send those events themselves.
+
+## 2026-12-23: Milestone 2, restore
+
+- `changes` compares two snapshots and `restore` puts chosen files back. Every restore saves the current state first, so it can be undone in the same way.
+- An independent review of milestone 1 found five holes in the vault, after both the author and the lead had approved it. The lead reproduced all five:
+  - A vault path ending in a space or dot changed who could open the folder next to it.
+  - Folders inside the vault could stay open to other users.
+  - Any `vault.db` file or `objects` folder was taken for a vault, and its access was changed.
+  - Putting back a private file made it readable for everyone who could open its folder.
+  - Two files with the same size and date that swapped names were not noticed. Snapshots now store file IDs.
+- All five are closed, each with its own test.
+- A protected folder that was deleted completely can be brought back.
+- A third review, only of those fixes, found five more, all reproduced and closed:
+  - A file moved here from a place that isn't saved looked like a new one, and was removed. Windows keeps a file's creation date when it is moved, so a new file that is older than the task now needs a yes.
+  - If two files swapped names at the wrong moment, a private one could be saved with the other's access rules.
+  - Files in a deleted private folder came back open to others. Snapshots now store the access rules of folders too.
+  - Rules that were changed after a move didn't stay.
+  - Two protected folders, one inside the other, could be restored at the same time. The second one is now refused.
+- A fourth review, before merging, found six more. All six could be reproduced:
+  - A file of the user's own, moved by the task over a saved one, was replaced without asking. It now needs a yes.
+  - Files that only inherited their rules could come back more open in three cases: their folder was made again by the task, it was made private after the task, or the file had come from a private folder. Snapshots now store inherited rules too, and a file never comes back open to more people than those rules allow.
+  - Two are left as known limits, below.
+- A fifth review, of those fixes, found six more, all reproduced. Four are closed, one mostly, and one is left on purpose. A last check added a seventh, also closed:
+  - After the owner changed a folder's rules, even to stricter ones, a private file in it could come back open. This one was new.
+  - A rule that shuts somebody out could end up in the wrong place. Windows uses the first rule that fits, so the owner could be shut out, or a guest let in.
+  - Rules with a condition were taken for rules that shut people out.
+  - An older file of the user's own that was edited during the task before it was moved over a saved one was replaced without a yes. This can still happen if both files have the same creation date.
+  - A check of these fixes found one more, older than them: a private file that its owner had saved again since, in a program that replaces the file, came back open.
+  - A program that replaces a file and keeps an old date can cause a question that isn't needed. That is the safe side, so it stays.
+- The new tests also caught a mistake by the lead: unchanged files in subfolders lost their saved access rules.
+- 2,142 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
+- A second independent review, this time of restore, found six problems. The lead reproduced four. One needs a case-sensitive folder, and one doesn't happen on this PC. Fixed, each with its own test:
+  - An undo and a redo at the same moment could together remove a file. Only one restore or snapshot of a folder now runs at a time.
+  - Undoing a move or a swap could open a private file to others. Snapshots now store each file's own access rules.
+  - Files that could not be saved before the task were removed if the task had moved them. Nothing is now removed without a yes in that case.
+  - A yes to overwrite also covered versions the user had never seen.
+  - `bring_back` said nothing about files it could not put back.
+- While checking those fixes, the lead found two more: a file that its owner had made private, before or after the task, could be opened again by an undo. Access rules are now read at every snapshot, and rules changed after the task stay.
+- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test. 22 more were weakened after the later reviews. The tests missed three, which now have tests.
+- Not tested: a disk that is really full, a power cut, real OneDrive folders, network folders and a second real Windows user.
+- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A change to access rules alone is not shown as a change. A copy of an old file, made by the task from a place that isn't saved, looks like the task's own file, and so does a file that the user makes in the folder while the task runs. If the rules of a folder couldn't be read, only the first file put back into it says so.
+
+## 2026-12-23: Milestone 1, vault and scan
+
+- A second Claude account wrote the code. The lead reviewed every line, ran it on Windows and sent it back once.
+- Tests on the target PC: 55 passed. Two symlink tests need a right this account doesn't have, and one test is only for other systems.
+- GitHub's Windows machine also passed both symlink tests. Only a 60-second limit on the 10,000-file test failed there (78 s), so the limit is now just a guard against hanging.
+- To check the tests themselves, 22 safety checks were weakened one at a time in a copy. A test failed every time.
+- Measured on 10,000 files of 2 KB: 18 s for the first snapshot, 0.24 s for the next. Most of the first is reading each file and flushing its copy to disk.
+- The review found that `C:\ProgramData` lets every user of the PC read new files. The vault now limits its folder to the current user and SYSTEM, and doesn't open if that fails.
+- It also found that choosing a folder with files in it would have changed who can open them. The vault now accepts only a new or empty folder, or an existing vault.
+- Known limits: empty folders, read-only flags and alternate data streams aren't saved. An edit that keeps the size and sets the old date back is missed. A real OneDrive cloud-only file hasn't been tried.
+
 ## 2026-12-23: Plan
 
 - Started as an undo app for AI agents. Research found more than 20 undo tools, including a close Windows rival (FileSquirrelAI), so the owner chose a new focus: check whether the AI did what was asked, with undo included.
 - Collected 88 reported accidents. Treat that as an upper limit, since some reports may repeat.
 - Tested copies against hard links on Windows. Copies restored 10,000 of 10,000 files, hard links 9,999, so the vault uses copies.
 - Chose the name Revocamen after checking package registries, GitHub and domain records. Trademarks are not checked.
+- The owner confirmed the name and chose the logo: one solid raven whose body curves like an undo arrow, black on light and white on dark. Versions made of dots and lines were tried and dropped, because they were harder to recognise and blurred at icon size.
