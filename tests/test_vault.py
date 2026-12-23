@@ -25,7 +25,7 @@ from conftest import (
 
 from revocamen import scan as scan_module
 from revocamen import vault as vault_module
-from revocamen.scan import long_path
+from revocamen.scan import Entry, long_path, real_path
 from revocamen.vault import Vault, VaultError
 
 
@@ -244,7 +244,7 @@ elif step == "half the list on disk":
             self.execute("PRAGMA cache_size = 1")
             self.execute("PRAGMA cache_spill = 1")
             super().executemany(sql, list(rows) + [
-                (99, b"%d" % n * 50, 0, "0", "0", "0") for n in range(2000)
+                (99, b"%d" % n * 50, 0, "0", "0", "0", "") for n in range(2000)
             ])
             os._exit(9)
     Vault._connect = lambda self: sqlite3.connect(self._db, factory=Dying)
@@ -297,6 +297,59 @@ def test_two_snapshots_at_once(vault: Vault, root: Path, tmp_path: Path) -> None
     for snapshot_id in ids:
         assert vault.skipped(snapshot_id) == {}
         assert contents(vault, snapshot_id) == files
+
+
+def test_only_one_at_a_time_per_folder(vault: Vault, root: Path, tmp_path: Path) -> None:
+    write(root / "a.txt", b"one")
+    write(tmp_path / "beside" / "b.txt", b"two")
+    other = Vault(tmp_path / "vault")
+    with vault.hold(real_path(root)):
+        with pytest.raises(VaultError, match="still running"):
+            other.snapshot(root, wait=0)
+        with ThreadPoolExecutor(1) as pool:  # another thread, though the same object
+            with pytest.raises(VaultError, match="still running"):
+                pool.submit(vault.snapshot, root, wait=0).result()
+        other.snapshot(tmp_path / "beside", wait=0)
+        vault.snapshot(root, wait=0)  # the holder itself may take snapshots
+        with pytest.raises(VaultError, match="still running"):
+            other.snapshot(root, wait=0)  # and still holds the folder afterwards
+    other.snapshot(root, wait=0)
+
+
+HOLDER = """
+import sys
+from pathlib import Path
+from revocamen.scan import real_path
+from revocamen.vault import Vault
+
+with Vault(Path(sys.argv[1])).hold(real_path(sys.argv[2])):
+    print("held", flush=True)
+    sys.stdin.read()
+"""
+
+
+def test_other_process_is_waited_for_until_it_dies(
+    vault: Vault, root: Path, tmp_path: Path
+) -> None:
+    write(root / "a.txt", b"one")
+    source = str(Path(vault_module.__file__).parents[1])
+    process = subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(tmp_path / "vault"), str(root)],
+        env={**os.environ, "PYTHONPATH": source},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline().strip() == "held"
+        with pytest.raises(VaultError, match="still running"):
+            vault.snapshot(root, wait=0.2)
+    finally:
+        process.kill()
+        process.communicate()
+    # The system releases the lock of a dead process, if not always at once.
+    assert contents(vault, vault.snapshot(root, wait=10)) == {"a.txt": b"one"}
 
 
 def test_damaged_content_is_refused(vault: Vault, root: Path, tmp_path: Path) -> None:
@@ -368,6 +421,27 @@ def test_copy_to_keeps_access_rules_and_sets_them_before_any_content(
 
 
 @windows
+def test_saved_access_rules_are_set_before_any_content(
+    vault: Vault, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    keep_to_owner(write(root / "a.txt", b"saved"))
+    entry = vault.entries(vault.snapshot(root))["a.txt"]
+    set_rules = vault_module._set_rules
+    sizes: list[int] = []
+
+    def set_and_look(target: str, rules: str) -> None:
+        set_rules(target, rules)
+        sizes.append(os.path.getsize(target))
+
+    monkeypatch.setattr(vault_module, "_set_rules", set_and_look)
+    vault.copy_to(entry.sha256, tmp_path / "copy.txt", rules=entry.rules)
+    assert sizes == [0]
+    assert access_rules(tmp_path / "copy.txt", tmp_path) == access_rules(
+        root / "a.txt", tmp_path
+    )
+
+
+@windows
 def test_copy_to_leaves_the_target_alone_if_its_access_rules_cannot_be_kept(
     vault: Vault, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -385,6 +459,35 @@ def test_copy_to_leaves_the_target_alone_if_its_access_rules_cannot_be_kept(
         vault.copy_to(sha(b"saved"), target)
     assert target.read_bytes() == b"current"
     assert os.listdir(target.parent) == ["a.txt"]
+
+
+@windows
+def test_only_access_rules_of_a_files_own_are_saved_and_never_old_ones(
+    vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "usual.txt", b"one")
+    keep_to_owner(write(root / "private.txt", b"two"))
+    icacls(str(write(root / "shared.txt", b"three")), "/grant", f"*{EVERY_USER}:R")
+    first = vault.entries(vault.snapshot(root))
+    assert first["usual.txt"].rules == ""
+    assert first["private.txt"].rules == f"D:P(A;;FA;;;{user_name()})"
+    assert first["shared.txt"].rules == "D:(A;;FR;;;BU)"
+
+    def fail(*_: object) -> None:
+        raise AssertionError("a file was read again")
+
+    # Changing the rules changes no date, so they are read even if the file isn't.
+    keep_to_owner(root / "usual.txt")
+    monkeypatch.setattr(vault_module, "read_once", fail)
+    second = vault.entries(vault.snapshot(root))
+    assert second["usual.txt"].rules == first["private.txt"].rules
+    assert second["private.txt"].rules == first["private.txt"].rules
+    assert second["shared.txt"].rules == first["shared.txt"].rules
+
+
+def test_access_rules_do_not_count_when_entries_are_compared() -> None:
+    one, other = Entry("a", 1, 0, "x", rules="D:P"), Entry("a", 1, 0, "x", rules="")
+    assert one == other and hash(one) == hash(other)
 
 
 def test_vault_and_protected_folder_must_be_separate(tmp_path: Path) -> None:
@@ -435,8 +538,9 @@ def test_new_vault_is_private(vault: Vault, root: Path, tmp_path: Path) -> None:
     write(root / "a.txt", b"secret")
     vault.snapshot(root)
     access = who_has_access(tmp_path / "vault", tmp_path)
-    # The vault, vault.db, objects, objects/ab, the stored file, and incoming.
-    assert len(access) == 6
+    # The vault, vault.db, objects, objects/ab, the stored file, incoming, locks, and
+    # the lock of this folder.
+    assert len(access) == 8
     assert all(accounts == {user_name(), "SY"} for accounts in access)
 
 
@@ -454,13 +558,15 @@ def test_open_vault_folder_is_made_private(
 
     vault = Vault(folder)
     access = who_has_access(folder, tmp_path)
-    assert len(access) == 6
+    assert len(access) == 8
     assert all(accounts == {user_name(), "SY"} for accounts in access)
     assert contents(vault, first) == {"a.txt": b"secret"}
 
 
 @windows
-@pytest.mark.parametrize("part", ["objects", "incoming", "vault.db", "vault.db-journal"])
+@pytest.mark.parametrize(
+    "part", ["objects", "incoming", "locks", "vault.db", "vault.db-journal"]
+)
 def test_open_part_of_the_vault_is_made_private(
     vault: Vault, root: Path, tmp_path: Path, part: str
 ) -> None:
@@ -549,15 +655,24 @@ def unmarked_database(folder: Path) -> None:
     folder.mkdir()
     with closing(sqlite3.connect(folder / "vault.db")) as db, db:
         for table in ("snapshots", "files", "skipped"):
-            db.execute(f"CREATE TABLE {table} (id INTEGER)")
+            db.execute(f"CREATE TABLE {table} (id INTEGER, rules TEXT)")
 
 
 def marked_database(folder: Path) -> None:
-    """One with the mark, but without our tables."""
+    """One with the mark, but without all of our tables."""
     folder.mkdir()
     with closing(sqlite3.connect(folder / "vault.db")) as db, db:
         db.execute(f"PRAGMA application_id = {vault_module.APPLICATION_ID}")
-        db.execute("CREATE TABLE other (name TEXT)")
+        db.execute("CREATE TABLE files (rules TEXT)")
+
+
+def early_database(folder: Path) -> None:
+    """One made before access rules were saved."""
+    folder.mkdir()
+    with closing(sqlite3.connect(folder / "vault.db")) as db, db:
+        db.execute(f"PRAGMA application_id = {vault_module.APPLICATION_ID}")
+        for table in ("snapshots", "files", "skipped"):
+            db.execute(f"CREATE TABLE {table} (id INTEGER)")
 
 
 def empty_database_among_files(folder: Path) -> None:
@@ -570,23 +685,27 @@ def empty_database_among_files(folder: Path) -> None:
     [
         lambda folder: write(folder / "objects" / "chair.obj", b"mine"),
         lambda folder: write(folder / "incoming" / "letter.txt", b"mine"),
+        lambda folder: write(folder / "locks" / "door.txt", b"mine"),
         lambda folder: write(folder / "objects", b"a file"),
         lambda folder: write(folder / "vault.db", b"some other program's own file"),
         lambda folder: write(folder / "vault.db" / "letter.txt", b"mine"),
         other_database,
         unmarked_database,
         marked_database,
+        early_database,
         empty_database_among_files,
     ],
     ids=[
         "own objects folder",
         "own incoming folder",
+        "own locks folder",
         "file named objects",
         "own vault.db",
         "folder named vault.db",
         "other database",
         "no mark",
         "no tables",
+        "early version",
         "empty vault.db among files",
     ],
 )
@@ -616,7 +735,7 @@ def test_stored_files_without_their_list_are_not_opened_as_a_new_vault(
 
 
 @windows
-@pytest.mark.parametrize("part", ["objects", "incoming"])
+@pytest.mark.parametrize("part", ["objects", "incoming", "locks"])
 def test_vault_with_a_junction_for_a_part_is_refused(
     vault: Vault, tmp_path: Path, junction, part: str, no_access_change: None
 ) -> None:
@@ -639,7 +758,12 @@ def test_vault_with_a_link_for_its_list_is_refused(
 
 @pytest.mark.parametrize(
     "left",
-    [["objects"], ["objects", "incoming"], ["objects", "incoming", "vault.db"]],
+    [
+        ["objects"],
+        ["objects", "incoming"],
+        ["objects", "incoming", "locks"],
+        ["objects", "incoming", "locks", "vault.db"],
+    ],
     ids=len,
 )
 def test_vault_opens_after_a_crash_while_it_was_created(
@@ -744,6 +868,7 @@ def test_which_access_rules_count_as_private(
         (f"O:{USER}D:AI(A;;FR;;;BU)(A;ID;FA;;;SY)", (False, ["A;;FR;;;BU"])),
         (f"O:{USER}D:P", (True, [])),  # nobody has access
         (f"O:{USER}D:NO_ACCESS_CONTROL", (False, [])),
+        ("D:P(nonsense)", (True, ["nonsense"])),
     ],
 )
 def test_which_access_rules_are_a_files_own(rules: str, own: tuple[bool, list[str]]) -> None:

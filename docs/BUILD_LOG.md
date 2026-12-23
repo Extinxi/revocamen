@@ -13,10 +13,17 @@ What was done, why, and what was learned. Newest first.
   - Two files with the same size and date that swapped names were not noticed. Snapshots now store file IDs.
 - All five are closed, each with its own test.
 - A protected folder that was deleted completely can be brought back.
-- 758 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
-- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test.
+- 1,363 rounds of random files, changes, later edits, restores and undos lost no content, and every undo was exact.
+- A second independent review, this time of restore, found six problems. The lead reproduced four. One needs a case-sensitive folder, and one doesn't happen on this PC. Fixed, each with its own test:
+  - An undo and a redo at the same moment could together remove a file. Only one restore or snapshot of a folder now runs at a time.
+  - Undoing a move or a swap could open a private file to others. Snapshots now store each file's own access rules.
+  - Files that could not be saved before the task were removed if the task had moved them. Nothing is now removed without a yes in that case.
+  - A yes to overwrite also covered versions the user had never seen.
+  - `bring_back` said nothing about files it could not put back.
+- While checking those fixes, the lead found two more: a file that its owner had made private, before or after the task, could be opened again by an undo. Access rules are now read at every snapshot, and rules changed after the task stay.
+- 21 more safety checks were weakened one at a time. The tests missed one, a file that appears after the last check, so it got a test. Nine more were weakened after the second review, and the tests caught all nine.
 - Not tested: a disk that is really full, a power cut, real OneDrive folders, network folders and a second real Windows user.
-- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A deleted file comes back with its folder's access rules.
+- Known limits: a tiny gap remains between the last check of a file and its replacement. Folder names keep a new letter case. A replaced file loses its hidden flag and alternate data streams. A change to access rules alone is not shown as a change. A folder that is brought back gets its parent's rules, while its files get their own.
 
 ## 2026-12-23: Milestone 1, vault and scan
 

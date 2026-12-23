@@ -8,6 +8,7 @@ Layout of the vault folder:
     vault.db            snapshots, their files and what was skipped
     objects/ab/abcd...  one file per content, named by its hash
     incoming/           copies in progress; nothing here is ever read
+    locks/              one empty file per protected folder, see `Vault.hold`
 """
 
 import ctypes
@@ -17,9 +18,12 @@ import re
 import sqlite3
 import stat
 import subprocess
+import threading
 import time
-from collections.abc import Collection
-from contextlib import closing, suppress
+from collections.abc import Collection, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, suppress
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 from typing import BinaryIO
@@ -28,6 +32,7 @@ from uuid import uuid4
 
 from revocamen.scan import (
     CHUNK,
+    WORKERS,
     CannotRead,
     Entry,
     FileChanged,
@@ -39,13 +44,21 @@ from revocamen.scan import (
     scan_with,
 )
 
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
 # A file edited twice within one clock tick can keep its date. Dates this close to
 # the start of a snapshot are not trusted by the next one.
 CLOCK_MARGIN_NS = 2_000_000_000
 
+# How long to wait for another restore or snapshot of the same folder, in seconds.
+WAIT = 60.0
+
 SYSTEM_SID = "S-1-5-18"
 
-FOLDERS = {"objects", "incoming"}
+FOLDERS = {"objects", "incoming", "locks"}
 # SQLite makes the last three beside the list while it is in use.
 DATABASE_FILES = {"vault.db", "vault.db-journal", "vault.db-wal", "vault.db-shm"}
 
@@ -56,6 +69,7 @@ TABLES = {"snapshots", "files", "skipped"}
 # Paths are stored as bytes because Windows allows names that aren't valid text.
 # Dates and file IDs are stored as text because they can be too large for SQLite.
 # `root` is for showing, `root_key` for finding the folder whatever its letter case.
+# `rules` is empty for a file that only inherits, and NULL if they couldn't be read.
 # All in one transaction, so that a crash leaves either nothing or a whole list.
 SCHEMA = f"""
 BEGIN IMMEDIATE;
@@ -74,6 +88,7 @@ CREATE TABLE IF NOT EXISTS files (
     mtime_ns TEXT NOT NULL,
     sha256 TEXT NOT NULL,
     file_id TEXT NOT NULL,
+    rules TEXT,
     PRIMARY KEY (snapshot_id, path)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS skipped (
@@ -112,6 +127,8 @@ class Vault:
         self._folder = real_path(folder)
         self._objects = os.path.join(self._folder, "objects")
         self._incoming = os.path.join(self._folder, "incoming")
+        self._locks = os.path.join(self._folder, "locks")
+        self._held = threading.local()
         # Plain form: SQLite's handling of the \\?\ prefix isn't tested here. It means
         # the same folder, because names that Windows would shorten were refused above.
         self._db = os.path.join(plain_path(self._folder), "vault.db")
@@ -119,9 +136,38 @@ class Vault:
         _make_private(self._folder)
         os.makedirs(self._objects, exist_ok=True)
         os.makedirs(self._incoming, exist_ok=True)
+        os.makedirs(self._locks, exist_ok=True)
         with closing(self._connect()) as db:
             if db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
                 db.executescript(SCHEMA)
+
+    @contextmanager
+    def hold(self, root: Path | str, wait: float = WAIT) -> Iterator[None]:
+        """Keep other restores and snapshots of the protected folder `root` waiting.
+
+        For use in a `with` statement. It counts for every program that uses this vault,
+        and ends when the block does or the process dies. The same thread may hold a
+        folder again through the same Vault object, so a restore can take snapshots.
+        Other folders are not affected. `root` must have its links resolved, but the
+        folder doesn't have to exist.
+
+        Raises VaultError if another one is still running after `wait` seconds, and
+        OSError if the vault can't be written to. The block is not run in these cases.
+        """
+        key = os.path.normcase(long_path(root))
+        if not hasattr(self._held, "keys"):
+            self._held.keys = set()
+        keys: set[str] = self._held.keys
+        if key in keys:
+            yield
+            return
+        name = hashlib.sha256(os.fsencode(key)).hexdigest()[:32]
+        with _system_lock(os.path.join(self._locks, name), wait):
+            keys.add(key)
+            try:
+                yield
+            finally:
+                keys.discard(key)
 
     def snapshot(
         self,
@@ -130,24 +176,42 @@ class Vault:
         excluded: Collection[str] = (),
         max_file_bytes: int | None = None,
         reread: Collection[str] = (),
+        wait: float = WAIT,
     ) -> int:
         """Copy what is new or changed under `root` and return the snapshot's id.
 
         `excluded` holds paths relative to `root`. Those, files over `max_file_bytes`
         and files that can't be read are listed by `skipped`. Files in `reread`, also
         relative to `root`, are read and copied even if their size and date are known.
+        The access rules that each file has now are saved too, also for a file that
+        needn't be read.
 
-        Raises VaultError if the vault and `root` overlap or a copy can't be put in
-        place, and OSError if `root` can't be listed or the vault can't be written to.
-        A failure leaves no snapshot, and earlier ones stay as they were.
+        Raises VaultError if the vault and `root` overlap, a copy can't be put in place,
+        or another restore or snapshot of `root` is still running after `wait` seconds.
+        Raises OSError if `root` can't be listed or the vault can't be written to. A
+        failure leaves no snapshot, and earlier ones stay as they were.
         """
-        started_ns = time.time_ns()
         top = real_path(root)
         if _inside(self._folder, top) or _inside(top, self._folder):
             raise VaultError(
                 "The vault and the protected folder must be separate, "
                 "with neither inside the other."
             )
+        with self.hold(top, wait):
+            # It may have been swapped for a link during the wait.
+            if os.path.normcase(real_path(top)) != os.path.normcase(top):
+                raise VaultError("The protected folder is now a link to another place.")
+            return self._snapshot(top, note, excluded, max_file_bytes, reread)
+
+    def _snapshot(
+        self,
+        top: str,
+        note: str,
+        excluded: Collection[str],
+        max_file_bytes: int | None,
+        reread: Collection[str],
+    ) -> int:
+        started_ns = time.time_ns()
         key = os.fsencode(os.path.normcase(top))
         again = {os.path.normcase(path) for path in reread}
         trusted = {
@@ -156,6 +220,7 @@ class Vault:
             if os.path.normcase(path) not in again
         }
         result = scan_with(self._store, top, trusted, excluded, max_file_bytes)
+        entries = _with_rules_of_today(top, result.entries, trusted)
 
         # Every content file is in place by now. This one transaction makes the
         # snapshot exist, so a crash before the commit leaves no trace of it.
@@ -166,7 +231,7 @@ class Vault:
             ).lastrowid
             assert snapshot_id is not None
             db.executemany(
-                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO files VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         snapshot_id,
@@ -175,8 +240,9 @@ class Vault:
                         str(e.mtime_ns),
                         e.sha256,
                         str(e.file_id),
+                        e.rules,
                     )
-                    for e in result.entries.values()
+                    for e in entries.values()
                 ],
             )
             db.executemany(
@@ -209,11 +275,11 @@ class Vault:
         Raises VaultError if there is no such snapshot, never an empty answer.
         """
         rows = self._rows(
-            "SELECT path, size, mtime_ns, sha256, file_id FROM files", snapshot_id
+            "SELECT path, size, mtime_ns, sha256, file_id, rules FROM files", snapshot_id
         )
         found = (
-            Entry(os.fsdecode(path), size, int(date), sha256, int(file_id))
-            for path, size, date, sha256, file_id in rows
+            Entry(os.fsdecode(path), size, int(date), sha256, int(file_id), rules)
+            for path, size, date, sha256, file_id, rules in rows
         )
         return {entry.path: entry for entry in found}
 
@@ -251,16 +317,22 @@ class Vault:
         if digest.hexdigest() != sha256:
             raise _damaged(sha256)
 
-    def copy_to(self, sha256: str, target: Path, rules_from: Path | None = None) -> None:
+    def copy_to(
+        self,
+        sha256: str,
+        target: Path,
+        rules_from: Path | None = None,
+        rules: str | None = None,
+    ) -> None:
         """Write a stored content to `target`, replacing the file if there is one.
 
-        If the file `rules_from` has access rules of its own, the new file gets them
-        before any content. The default is `target` itself. A caller that renames the
-        new file over another one must name that one here. If there is no such file, the
-        new one gets the rules of its folder.
+        The new file gets its access rules before any content, from the first of these
+        that has any: `rules`, as saved in an Entry; the file `rules_from`, if it has
+        rules of its own; the folder. The default for `rules_from` is `target` itself. A
+        caller that renames the new file over another one must name that one here.
 
         Returns nothing. Raises VaultError if the content is missing or damaged or the
-        access rules can't be kept, and OSError if `target` can't be written: its folder
+        access rules can't be set, and OSError if `target` can't be written: its folder
         is missing, or it is locked or read-only. On failure `target` is as it was. The
         caller must check that `target` is a place it may write to.
         """
@@ -270,7 +342,10 @@ class Vault:
         digest = hashlib.sha256()
         try:
             with self._open(sha256) as source, open(temp, "xb") as out:
-                _keep_rules(example, temp)
+                if rules:
+                    _set_rules(temp, rules)
+                else:
+                    _keep_rules(example, temp)
                 while chunk := source.read(CHUNK):
                     digest.update(chunk)
                     out.write(chunk)
@@ -330,15 +405,26 @@ class Vault:
                 f"The saved copy {sha256[:12]} is missing or can't be opened."
             ) from error
 
-    def _store(self, path: str) -> tuple[str, os.stat_result]:
-        """Copy one file into the vault. The hash is of the bytes that were written."""
+    def _store(self, path: str) -> tuple[str, os.stat_result, str | None]:
+        """Copy one file into the vault. The hash is of the bytes that were written.
+        Also returns the file's own access rules."""
         temp = os.path.join(self._incoming, uuid4().hex)
         try:
             with open(temp, "xb") as out:
                 sha256, info = read_once(path, out.write)
                 _flush_to_disk(out)
+            rules = _saved_rules(path)
+            # The rules were read by name, so make sure it is still the same file.
+            try:
+                named = os.lstat(path)
+            except OSError as error:
+                raise FileChanged from error
+            if (named.st_ino, named.st_size, named.st_mtime_ns) != (
+                info.st_ino, info.st_size, info.st_mtime_ns,
+            ):  # fmt: skip
+                raise FileChanged
             self._publish(temp, sha256)
-            return sha256, info
+            return sha256, info, rules
         finally:
             _discard(temp)
 
@@ -359,6 +445,45 @@ class Vault:
                         return
             time.sleep(0.05 * (attempt + 1))
         raise VaultError("A saved copy could not be put in place. Another program is using it.")
+
+
+@contextmanager
+def _system_lock(path: str, wait: float) -> Iterator[None]:
+    """Hold a lock on the file `path`. The system releases it if the process dies, so
+    the file itself can stay: only the lock counts."""
+    deadline = time.monotonic() + wait
+    handle = os.open(path, os.O_RDWR | os.O_CREAT)
+    try:
+        while not _try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise VaultError("Another restore or snapshot of this folder is still running.")
+            time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(handle)
+    finally:
+        os.close(handle)
+
+
+def _try_lock(handle: int) -> bool:
+    try:
+        if os.name == "nt":
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        return False
+    return True
+
+
+def _unlock(handle: int) -> None:
+    # Closing the file is enough, but Windows may then take a moment to release it.
+    with suppress(OSError):
+        if os.name == "nt":
+            msvcrt.locking(handle, msvcrt.LK_UNLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _refuse_unsafe_name(folder: Path) -> None:
@@ -407,8 +532,8 @@ def _refuse_other_files(folder: str, database: str) -> None:
     if "vault.db" in names and os.path.getsize(os.path.join(folder, "vault.db")) > 0:
         if not _is_our_list(database):
             raise VaultError(
-                "The vault.db in this folder was not made by Revocamen, or is damaged. "
-                "Nothing was changed."
+                "The vault.db in this folder was not made by Revocamen, is from an early "
+                "test version, or is damaged. Nothing was changed."
             )
         return
 
@@ -436,6 +561,8 @@ def _is_our_list(database: str) -> bool:
             mark = db.execute("PRAGMA application_id").fetchone()[0]
             rows = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
             tables = {name for (name,) in rows}
+            # Fails for a list made before this column was added.
+            db.execute("SELECT rules FROM files LIMIT 0")
     except sqlite3.Error:
         return False
     return mark == APPLICATION_ID and tables >= TABLES
@@ -477,7 +604,7 @@ def _make_inside_private(folder: str, user: str) -> None:
         # The order matters: a side file that has just gone is not wrong.
         return not _is_private(path, user, flags) and os.path.lexists(path)
 
-    parts = ["objects", *sorted(DATABASE_FILES), "incoming"]
+    parts = ["objects", "locks", *sorted(DATABASE_FILES), "incoming"]
     if not any(wrong(name) for name in parts):
         return
     for name in FOLDERS:
@@ -513,6 +640,80 @@ def _refuse_links_inside(folder: str) -> None:
                     waiting.append(item.path)
 
 
+def _with_rules_of_today(
+    top: str, entries: dict[str, Entry], trusted: dict[str, Entry]
+) -> dict[str, Entry]:
+    """Read the access rules of the files that weren't read again.
+
+    Changing them changes no date, so nothing else shows it. With old rules in the list,
+    a restore could open a file that its owner has made private since.
+    """
+    unread = [path for path, entry in entries.items() if trusted.get(path) is entry]
+    with ThreadPoolExecutor(WORKERS) as pool:
+        rules = pool.map(lambda path: _saved_rules(os.path.join(top, path)), unread)
+        return entries | {
+            path: replace(entries[path], rules=now) for path, now in zip(unread, rules)
+        }
+
+
+def _saved_rules(path: str) -> str | None:
+    """A file's own access rules as text for the vault: "" if it only has those of its
+    folder, or None if they can't be read. On other systems, the file mode."""
+    if os.name != "nt":
+        try:
+            return f"{stat.S_IMODE(os.lstat(path).st_mode):o}"
+        except OSError:
+            return None
+    rules = _access_rules(path)
+    if not rules:
+        return None
+    protected, granted = _own_rules(rules)
+    if not protected and not granted:
+        return ""
+    return "D:" + "P" * protected + "".join(f"({rule})" for rule in granted)
+
+
+def _set_rules(target: str, rules: str) -> None:
+    """Give the file `target` access rules from `_saved_rules`, and read them back.
+    Raises VaultError if that fails."""
+    if os.name != "nt":
+        try:
+            os.chmod(target, int(rules, 8))
+        except (OSError, ValueError) as error:
+            raise _rules_not_set() from error
+        return
+
+    own = _own_rules(rules)
+    advapi32 = ctypes.WinDLL("advapi32")
+    kernel32 = ctypes.WinDLL("kernel32")
+    file_object, access, revision = 1, 4, 1
+    # Whether to shut out the folder's rules, or to add them as Windows normally does.
+    inheritance = 0x80000000 if own[0] else 0x20000000
+    descriptor = ctypes.c_void_p()
+    listed = ctypes.c_void_p()
+    present, defaulted = ctypes.c_int(), ctypes.c_int()
+    try:
+        done = (
+            advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                ctypes.c_wchar_p(rules), revision, ctypes.byref(descriptor), None
+            )
+            and advapi32.GetSecurityDescriptorDacl(
+                descriptor, ctypes.byref(present), ctypes.byref(listed), ctypes.byref(defaulted)
+            )
+            # Without a list, Windows would open the file to everybody.
+            and present.value
+            and listed.value
+            and not advapi32.SetNamedSecurityInfoW(
+                ctypes.c_wchar_p(target), file_object, ctypes.c_uint32(access | inheritance),
+                None, None, listed, None,
+            )
+        )  # fmt: skip
+    finally:
+        kernel32.LocalFree(descriptor)
+    if not done or _own_rules(_access_rules(target)) != own:
+        raise _rules_not_set()
+
+
 def _keep_rules(source: str, target: str) -> None:
     """Give the file `target` the access rules of the file `source`, if there is one
     and it has any of its own. Raises VaultError if that fails."""
@@ -522,48 +723,21 @@ def _keep_rules(source: str, target: str) -> None:
         return
     if not stat.S_ISREG(info.st_mode):
         return
-    failed = VaultError("Its access rules could not be kept, so it was not replaced.")
-    if os.name != "nt":
-        try:
-            os.chmod(target, stat.S_IMODE(info.st_mode))
-        except OSError as error:
-            raise failed from error
-        return
-
-    rules = _access_rules(source)
-    if not rules:
-        raise failed
-    own = _own_rules(rules)
-    protected, granted = own
-    if not protected and not granted:
-        return  # everything is inherited, and the new file inherits the same
-
-    advapi32 = ctypes.WinDLL("advapi32")
-    kernel32 = ctypes.WinDLL("kernel32")
-    file_object, access = 1, 4
-    # Whether to shut out the folder's rules, or to add them as Windows normally does.
-    inheritance = 0x80000000 if protected else 0x20000000
-    descriptor = ctypes.c_void_p()
-    listed = ctypes.c_void_p()
-    try:
-        error = advapi32.GetNamedSecurityInfoW(
-            ctypes.c_wchar_p(source), file_object, access,
-            None, None, ctypes.byref(listed), None, ctypes.byref(descriptor),
-        ) or advapi32.SetNamedSecurityInfoW(
-            ctypes.c_wchar_p(target), file_object, ctypes.c_uint32(access | inheritance),
-            None, None, listed, None,
-        )  # fmt: skip
-    finally:
-        kernel32.LocalFree(descriptor)
-    if error or _own_rules(_access_rules(target)) != own:
-        raise failed
+    rules = _saved_rules(source)
+    if rules is None:
+        raise _rules_not_set()
+    if rules:
+        _set_rules(target, rules)
 
 
 def _own_rules(rules: str) -> tuple[bool, list[str]]:
     """Whether the folder's rules are shut out, and the rules that aren't inherited."""
     flags, _, granted = rules.partition("D:")[2].partition("(")
     each = granted.removesuffix(")").split(")(") if granted else []
-    return "P" in flags, [rule for rule in each if "ID" not in rule.split(";")[1]]
+    # The second part of a rule holds its flags, and ID means inherited.
+    return "P" in flags, [
+        rule for rule in each if "ID" not in rule.partition(";")[2].partition(";")[0]
+    ]
 
 
 def _is_private(folder: str, user: str, inherited_as: str = "OICI") -> bool:
@@ -649,6 +823,10 @@ def _system_folder() -> str:
 
 def _not_private() -> VaultError:
     return VaultError("The vault folder could not be made private, so it was not opened.")
+
+
+def _rules_not_set() -> VaultError:
+    return VaultError("Its access rules could not be kept, so it was not replaced.")
 
 
 def _inside(path: str, folder: str) -> bool:

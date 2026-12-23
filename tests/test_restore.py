@@ -1,9 +1,11 @@
 import errno
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable, Collection
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -21,9 +23,17 @@ from conftest import (
 
 from revocamen import restore as restore_module
 from revocamen import vault as vault_module
-from revocamen.changes import compare
-from revocamen.restore import Plan, Report, apply, bring_back, plan
-from revocamen.scan import Entry, long_path, real_path
+from revocamen.changes import SAME_NAME_REASON, compare
+from revocamen.restore import (
+    CHANGED_REASON,
+    UNSAVED_REASON,
+    Plan,
+    Report,
+    apply,
+    bring_back,
+    plan,
+)
+from revocamen.scan import CannotRead, Entry, long_path, real_path
 from revocamen.vault import Vault, VaultError
 
 LONG = "/".join(["mappe-æøå-🎉-" + "x" * 40] * 6)
@@ -219,6 +229,51 @@ def test_skipped_files_are_never_part_of_a_plan(vault: Vault, root: Path) -> Non
     assert plan(vault, partial, full).steps == []  # not created, so nothing to remove
 
 
+@pytest.mark.parametrize("skipped", ["private", "private/diary.txt"])
+def test_file_that_may_be_older_than_the_task_is_not_removed_without_a_yes(
+    vault: Vault, root: Path, skipped: str
+) -> None:
+    write(root / "private" / "diary.txt", b"written long before the task")
+    write(root / "edited.txt", b"one")
+    first = vault.snapshot(root, excluded=[skipped])
+    move(root, "private/diary.txt", "private-old/diary.txt")
+    os.rmdir(inside(root, "private"))
+    write(root / "edited.txt", b"one, edited")
+    write(root / "created.txt", b"new")
+    second = vault.snapshot(root, excluded=[skipped])
+
+    todo = plan(vault, first, second)
+    assert states(todo) == {
+        "edited.txt": "ready",
+        "created.txt": "conflict",
+        "private-old/diary.txt": "conflict",
+    }
+    report = run(root, vault, todo)
+    assert statuses(report) == {
+        "edited.txt": "restored",
+        "created.txt": "skipped",
+        "private-old/diary.txt": "skipped",
+    }
+    assert reason(report, "private-old/diary.txt") == UNSAVED_REASON
+    assert tree(root)["private-old/diary.txt"][0] == b"written long before the task"
+
+    report = run(root, vault, todo, overwrite=["created.txt"])
+    assert statuses(report)["created.txt"] == "removed"
+    assert set(tree(root)) == {"edited.txt", "private-old/diary.txt"}
+
+
+def test_skipped_things_that_are_still_there_do_not_stop_removals(
+    vault: Vault, root: Path
+) -> None:
+    write(root / "big.txt", b"12345")
+    write(root / "cache" / "x.txt", b"x")
+    write(root / "seen later" / "y.txt", b"y")
+    first = vault.snapshot(root, excluded=["cache", "seen later"], max_file_bytes=4)
+    write(root / "new.txt", b"new")
+    second = vault.snapshot(root, excluded=["cache"], max_file_bytes=4)
+    assert states(plan(vault, first, second)) == {"new.txt": "ready"}
+
+
 def test_newer_work_is_left_alone_unless_told_and_can_be_brought_back(
     vault: Vault, root: Path
 ) -> None:
@@ -264,12 +319,44 @@ def test_newer_work_with_the_same_size_and_date_is_noticed(vault: Vault, root: P
     os.utime(path, ns=(date, date))
     newer = tree(root)
 
-    assert states(plan(vault, first, todo.after_id)) == {"a.txt": "conflict"}
     assert statuses(run(root, vault, todo)) == {"a.txt": "skipped"}
     assert tree(root) == newer
+    todo = plan(vault, first, todo.after_id)
+    assert states(todo) == {"a.txt": "conflict"}
     report = run(root, vault, todo, overwrite=["a.txt"])
     assert path.read_bytes() == b"one"
     run(root, vault, undo(vault, report))
+    assert tree(root) == newer
+
+
+def test_yes_to_overwrite_covers_only_the_version_that_was_shown(
+    vault: Vault, root: Path
+) -> None:
+    for name in ("conflict.txt", "ready.txt", "deleted.txt"):
+        write(root / name, b"one")
+    first = vault.snapshot(root)
+    write(root / "conflict.txt", b"by the task")
+    write(root / "ready.txt", b"by the task")
+    write(root / "deleted.txt", b"by the task")
+    write(root / "created.txt", b"new, by the task")
+    second = vault.snapshot(root)
+    write(root / "conflict.txt", b"shown to the user")
+    write(root / "created.txt", b"also shown to the user")
+    todo = plan(vault, first, second)
+    assert states(todo) == {
+        "conflict.txt": "conflict",
+        "ready.txt": "ready",
+        "deleted.txt": "ready",
+        "created.txt": "conflict",
+    }
+
+    for name in ("conflict.txt", "ready.txt", "created.txt"):
+        write(root / name, f"hours of new work in {name}".encode())
+    erase(root, "deleted.txt")
+    newer = tree(root)
+    report = run(root, vault, todo, overwrite=list(states(todo)))
+    assert set(statuses(report).values()) == {"skipped"}
+    assert {result.reason for result in report.results} == {CHANGED_REASON}
     assert tree(root) == newer
 
 
@@ -323,6 +410,92 @@ def test_file_that_appears_after_the_last_check_is_not_replaced(
     report = run(root, vault, todo)
     assert statuses(report) == {"a.txt": "skipped"}
     assert (root / "a.txt").read_bytes() == b"written at the last instant"
+
+
+def test_nothing_else_can_run_from_the_restore_point_to_the_last_snapshot(
+    vault: Vault, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("one.txt", "two.txt"):
+        write(root / name, name.encode())
+    before = tree(root)
+    first = vault.snapshot(root)
+    for name in ("one.txt", "two.txt"):
+        move(root, name, f"moved/{name}")
+    second = vault.snapshot(root)
+    todo = plan(vault, first, second)
+
+    other = Vault(tmp_path / "vault")
+    snapshot, copy_to = Vault.snapshot, Vault.copy_to
+    moments: list[str] = []
+
+    def try_others(moment: str) -> None:
+        moments.append(moment)
+        with pytest.raises(VaultError, match="still running"):
+            snapshot(other, root, wait=0)
+        with pytest.raises(VaultError, match="still running"):
+            apply(other, plan(other, second, first), wait=0)
+
+    def snapshot_and_try(self: Vault, *arguments, **options) -> int:
+        result = snapshot(self, *arguments, **options)
+        try_others("snapshot")
+        return result
+
+    def copy_and_try(self: Vault, *arguments, **options) -> None:
+        copy_to(self, *arguments, **options)
+        try_others("copy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Vault, "snapshot", snapshot_and_try)
+        patch.setattr(Vault, "copy_to", copy_and_try)
+        report = run(root, vault, todo)
+    assert moments == ["snapshot", "copy", "copy", "snapshot"]
+    assert statuses(report) == {
+        "one.txt": "restored",
+        "two.txt": "restored",
+        "moved/one.txt": "removed",
+        "moved/two.txt": "removed",
+    }
+    assert tree(root) == before
+    snapshot(other, root, wait=0)  # released at the end
+
+
+def test_moved_file_stays_if_the_copy_that_was_put_back_disappears(
+    vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "edited.txt", b"one")
+    write(root / "gone.txt", b"two")
+    write(root / "kept.txt", b"three")
+    first = vault.snapshot(root)
+    for name in ("edited.txt", "gone.txt", "kept.txt"):
+        move(root, name, f"moved/{name}")
+    todo = plan(vault, first, vault.snapshot(root))
+    put_back = restore_module._put_back
+
+    def put_back_and_interfere(vault: Vault, top: str, want, saved) -> str:
+        remark = put_back(vault, top, want, saved)
+        if want.entry.path == "gone.txt":
+            erase(root, "gone.txt")
+        elif want.entry.path == "edited.txt":
+            write(root / "edited.txt", b"by another program")
+        return remark
+
+    monkeypatch.setattr(restore_module, "_put_back", put_back_and_interfere)
+    report = run(root, vault, todo)
+    assert statuses(report) == {
+        "edited.txt": "restored",
+        "gone.txt": "restored",
+        "kept.txt": "restored",
+        "moved/edited.txt": "skipped",
+        "moved/gone.txt": "skipped",
+        "moved/kept.txt": "removed",
+    }
+    assert "gone or has changed" in reason(report, "moved/gone.txt")
+    assert {path: data for path, (data, _) in tree(root).items()} == {
+        "edited.txt": b"by another program",
+        "kept.txt": b"three",
+        "moved/edited.txt": b"one",
+        "moved/gone.txt": b"two",
+    }
 
 
 @windows
@@ -632,6 +805,34 @@ def test_file_that_does_not_read_back_is_not_called_restored(
     assert "read back" in reason(report, "a.txt")
 
 
+def test_file_that_was_replaced_but_cannot_be_checked_is_reported_as_that(
+    vault: Vault, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write(root / "a.txt", b"one")
+    first = vault.snapshot(root)
+    write(root / "a.txt", b"one, edited")
+    todo = plan(vault, first, vault.snapshot(root))
+    place, look = restore_module._place, restore_module._look
+    placed: list[str] = []
+
+    def place_and_note(top: str, path: str, temp: str, saved: Entry | None) -> None:
+        place(top, path, temp, saved)
+        placed.append(path)
+
+    def look_unless_placed(top: str, path: str) -> Entry | None:
+        if path in placed:
+            raise CannotRead("Another program has it locked")
+        return look(top, path)
+
+    monkeypatch.setattr(restore_module, "_place", place_and_note)
+    monkeypatch.setattr(restore_module, "_look", look_unless_placed)
+    report = run(root, vault, todo)
+    assert statuses(report) == {"a.txt": "failed"}
+    assert "was put in place, but could not be read back" in reason(report, "a.txt")
+    assert "locked" in reason(report, "a.txt")
+    assert (root / "a.txt").read_bytes() == b"one"
+
+
 def test_plan_that_does_not_fit_its_snapshots_is_refused(vault: Vault, root: Path) -> None:
     write(root / "a.txt", b"one")
     first = vault.snapshot(root)
@@ -708,6 +909,102 @@ def erase_folder(tmp_path: Path, folder: Path) -> None:
     shutil.rmtree(full)
 
 
+@windows
+@pytest.mark.parametrize("task", ["moved", "swapped", "deleted", "remade", "folder deleted"])
+def test_private_file_comes_back_with_the_access_rules_it_was_saved_with(
+    vault: Vault, root: Path, tmp_path: Path, task: str
+) -> None:
+    # On the parent, so that a protected folder that is made again gets it too. The
+    # vault shuts it out.
+    icacls(str(tmp_path), "/grant", f"*{EVERY_USER}:(OI)(CI)R")
+    write(root / "private.txt", b"a secret")
+    keep_to_owner(root / "private.txt")
+    write(root / "usual.txt", b"for everyone")
+    rules = access_rules(root / "private.txt", tmp_path)
+    before = tree(root)
+    first = vault.snapshot(root)
+
+    if task == "folder deleted":
+        erase_folder(tmp_path, root)
+        report = bring_back(vault, first)
+    else:
+        if task == "moved":
+            move(root, "private.txt", "config/private.txt")
+        elif task == "swapped":
+            move(root, "private.txt", "x")
+            move(root, "usual.txt", "private.txt")
+            move(root, "x", "usual.txt")
+        else:
+            erase(root, "private.txt")
+            erase(root, "usual.txt")
+        if task == "remade":
+            write(root / "private.txt", b"open to all users")
+        report = run(root, vault, plan(vault, first, vault.snapshot(root)))
+    assert set(statuses(report).values()) <= {"restored", "removed"}
+    assert {result.reason for result in report.results} == {""}
+    assert tree(root) == before
+    assert access_rules(root / "private.txt", tmp_path) == rules
+    assert who_has_access(root / "private.txt", tmp_path) == [{user_name()}]
+    if task != "swapped":  # there, the private file's rules were in the way
+        assert "BU" in who_has_access(root / "usual.txt", tmp_path)[0]
+
+
+@windows
+@pytest.mark.parametrize("when", ["before the task", "after the task", "made again after it"])
+def test_file_that_its_owner_made_private_is_not_opened_again(
+    vault: Vault, root: Path, tmp_path: Path, when: str
+) -> None:
+    file = write(root / "a.txt", b"one")
+    icacls(str(file), "/grant", f"*{EVERY_USER}:R")
+    vault.snapshot(root)
+
+    def make_private() -> None:  # changes neither the content nor the date
+        icacls(str(file), "/remove", f"*{EVERY_USER}")
+        keep_to_owner(file)
+
+    if when == "before the task":
+        make_private()
+    first = vault.snapshot(root)
+    if when == "made again after it":
+        erase(root, "a.txt")
+        second = vault.snapshot(root)
+        write(file, b"new work")
+    else:
+        file.write_bytes(b"by the task")
+        second = vault.snapshot(root)
+    if when != "before the task":
+        make_private()
+    private = access_rules(file, tmp_path)
+
+    report = run(root, vault, plan(vault, first, second), overwrite=["a.txt"])
+    assert statuses(report) == {"a.txt": "restored"}
+    assert file.read_bytes() == b"one"
+    assert access_rules(file, tmp_path) == private
+
+
+def test_file_whose_saved_access_rules_cannot_be_set_is_left_alone(
+    vault: Vault, root: Path, tmp_path: Path
+) -> None:
+    write(root / "a.txt", b"one")
+    write(root / "free.txt", b"two")
+    first = vault.snapshot(root)
+    write(root / "a.txt", b"one, edited")
+    write(root / "free.txt", b"two, edited")
+    after = tree(root)
+    todo = plan(vault, first, vault.snapshot(root))
+    with closing(sqlite3.connect(tmp_path / "vault" / "vault.db")) as db, db:
+        db.execute(
+            "UPDATE files SET rules = 'D:P(nonsense)' WHERE snapshot_id = ? AND path = ?",
+            (first, b"a.txt"),
+        )
+    report = run(root, vault, todo)
+    assert statuses(report) == {"a.txt": "failed", "free.txt": "restored"}
+    assert "access rules" in reason(report, "a.txt")
+    now = tree(root)
+    assert now.pop("free.txt")[0] == b"two"
+    assert now == {"a.txt": after["a.txt"]}
+
+
 def test_deleted_folder_is_brought_back(vault: Vault, tmp_path: Path) -> None:
     root = tmp_path / "My Project"
     for path in ("a.txt", "empty", "sub/deep/b.txt", f"{LONG}/æøå 🎉.txt"):
@@ -723,6 +1020,43 @@ def test_deleted_folder_is_brought_back(vault: Vault, tmp_path: Path) -> None:
     assert "My Project" in os.listdir(tmp_path)  # with its own letter case
     assert vault.entries(report.restore_point) == {}
     assert compare(vault, first, report.finished).changes == []
+
+
+@windows
+def test_files_that_cannot_be_brought_back_are_reported(
+    vault: Vault, root: Path, tmp_path: Path
+) -> None:
+    # Works only on an empty folder. Files made in it may then differ in case alone.
+    allowed = subprocess.run(
+        ["fsutil", "file", "setCaseSensitiveInfo", str(root), "enable"], capture_output=True
+    )
+    if allowed.returncode != 0:
+        pytest.skip("Windows doesn't allow a case-sensitive folder here")
+    write(root / "a.txt", b"first")
+    write(root / "A.txt", b"second")
+    write(root / "other.txt", b"other")
+    if len(os.listdir(root)) != 3:
+        pytest.skip("The folder didn't become case-sensitive")
+    first = vault.snapshot(root)
+    assert len(vault.entries(first)) == 3
+    erase_folder(tmp_path, root)
+
+    report = bring_back(vault, first)
+    assert statuses(report) == {"a.txt": "failed", "A.txt": "failed", "other.txt": "restored"}
+    assert reason(report, "a.txt") == reason(report, "A.txt") == SAME_NAME_REASON
+    assert {path: data for path, (data, _) in tree(root).items()} == {"other.txt": b"other"}
+
+
+def test_folder_is_not_brought_back_while_another_restore_runs(
+    vault: Vault, root: Path, tmp_path: Path
+) -> None:
+    write(root / "a.txt", b"one")
+    first = vault.snapshot(root)
+    erase_folder(tmp_path, root)
+    with vault.hold(vault.root(first)):
+        with pytest.raises(VaultError, match="still running"):
+            bring_back(Vault(tmp_path / "vault"), first, wait=0)
+    assert not root.exists()
 
 
 def test_existing_folder_is_not_brought_back(vault: Vault, root: Path) -> None:

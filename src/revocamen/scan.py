@@ -42,6 +42,10 @@ class Entry:
     # The disk's own number for the file. It only helps to notice that another file has
     # taken this name. A restored file gets a new one, so it doesn't count in "==".
     file_id: int | None = field(default=None, compare=False)
+    # The file's own access rules as text, "" if it only has those of its folder, or
+    # None if nobody read them. They don't count in "==" either: undo is about content,
+    # and a change to the rules alone is not shown as a change.
+    rules: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
@@ -61,8 +65,9 @@ class FileChanged(Exception):
     """The file changed while it was being read."""
 
 
-# Reads one file once and returns its hash and its size and date.
-Reader = Callable[[str], tuple[str, os.stat_result]]
+# Reads one file once and returns its hash, its size and date, and its access rules as
+# in `Entry.rules`.
+Reader = Callable[[str], tuple[str, os.stat_result, str | None]]
 
 
 def scan(
@@ -74,12 +79,15 @@ def scan(
     """Return the files under `root` with their hashes, and what was skipped.
 
     A file whose size, date and file ID match its entry in `previous` keeps that entry
-    and isn't read. `excluded` holds paths relative to `root`.
+    and isn't read. `excluded` holds paths relative to `root`. Access rules are not
+    read; only the vault does that.
 
     Raises OSError if `root` is missing or can't be listed. Any other file or folder
     that can't be read is skipped with a reason, and the scan goes on.
     """
-    return scan_with(read_once, root, previous, excluded, max_file_bytes)
+    return scan_with(
+        lambda path: (*read_once(path), None), root, previous, excluded, max_file_bytes
+    )
 
 
 def scan_with(
@@ -161,9 +169,9 @@ def scan_with(
             if isinstance(result, str):
                 skipped[path] = result
             else:
-                sha256, info = result
+                sha256, info, rules = result
                 entries[path] = Entry(
-                    path, info.st_size, info.st_mtime_ns, sha256, info.st_ino
+                    path, info.st_size, info.st_mtime_ns, sha256, info.st_ino, rules
                 )
     return ScanResult(entries, skipped)
 
@@ -252,7 +260,9 @@ def is_cloud_only(info: os.stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & CLOUD_ONLY)
 
 
-def _read_with_retries(read: Reader, path: str) -> tuple[str, os.stat_result] | str:
+def _read_with_retries(
+    read: Reader, path: str
+) -> tuple[str, os.stat_result, str | None] | str:
     """The result of `read`, or the reason the file was skipped."""
     for attempt in range(TRIES):
         if attempt:
