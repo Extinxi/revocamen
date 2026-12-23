@@ -9,6 +9,12 @@ Each one is done when its check passes on Windows, not when the code is written.
 5. **App window (built).** Timeline, task page, compare, restore, settings. *Check:* someone who hasn't seen it can undo a task without help.
 6. **Package (built).** Installer, guide, logo. *Check:* installs, runs and uninstalls on a clean Windows account, and uninstalling asks before removing the vault.
 7. **Accident test (built).** About 20 staged accidents on throwaway files, with rival tools run the same way. *Check:* one command reproduces the published scores.
+8. **Version 1.0 (built).** Checks by itself, runs in the background, tells about unasked changes, starts with Windows if chosen. *Check:* on a real PC with the real Claude Code: a fresh install, first start to undo in the window, an update over the old version, and an uninstall that leaves Claude Code's settings as they were.
+
+## Later
+
+- **Goose and other tools by themselves.** The code for Goose is on the branch `milestone-8`. Until then, **Paste a request** works with any tool.
+- **OneDrive syncing and online-only files**, tested on a PC that uses them.
 
 Still to do by hand: someone who hasn't seen the app undoes a task without help (5), a person clicks through the installer (6), and other tools' own undo runs on the accidents (7).
 

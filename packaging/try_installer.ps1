@@ -56,6 +56,7 @@ folder.mkdir()
 (folder / 'a.txt').write_text('mine')
 Tasks(Vault(Path(r'C:\ProgramData\Revocamen'))).protect(folder)
 '@
+if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
 New-ItemProperty $run -Name Revocamen -Value "`"$app\Revocamen.exe`" --background" -Force | Out-Null
 Check 'Claude Code is connected' ((Get-Content $settings -Raw) -match 'revocamen-hook')
 

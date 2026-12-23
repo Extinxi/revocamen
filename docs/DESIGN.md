@@ -37,7 +37,10 @@ protected folders ──────scan──────▶ vault ────
 | `jobs` | Runs slow work in the background, one job of each kind at a time. |
 | `memory` | The checker's answers, earlier undos and a few choices. Losing it loses no file. |
 | `storage` | Shows how much room the copies take, and removes old ones when the person asks. |
-| `app` | Opens the window, once. |
+| `watch` | Checks new tasks by itself, one at a time, while the app runs. |
+| `tray` | The icon by the clock and the notifications. |
+| `startup` | Starts the app with Windows, if the person turned that on. |
+| `app` | Opens the window, once, and decides what closing and quitting mean. |
 | `ui` | Timeline, task page, compare view, restore, settings. |
 
 ## Decisions
@@ -46,9 +49,14 @@ protected folders ──────scan──────▶ vault ────
 - **Real copies in the vault.** Contents are stored once per hash. Compression waits until disk use is a measured problem.
 - **Vault outside the home folder**, by default `C:\ProgramData\Revocamen`, readable only by the user and SYSTEM. This lowers the risk but doesn't remove it: programs running as the same user can still delete the vault. A separate Windows service would be the real fix and is left for later. The vault refuses a folder that holds other files, because making it private would change who can open them.
 - **No admin rights in the first version.**
-- **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Goose is next: its hooks pass the request, tool, path and command in much the same way, and it runs local models. Whether they work on Windows still needs a test.
+- **Any AI tool works through a pasted request.** Claude Code gets automatic capture through hooks. Other tools' hooks come after 1.0, Goose first. Its code is on the branch `milestone-8`.
 - **Old copies are never removed by themselves.** The person picks an age and sees what would go. The last 24 hours, the two newest copies of each folder, open tasks and restores from the last 30 days always stay.
 - **Clean-up waits until no restore or snapshot runs in any program**, and works in short steps so that a hook doesn't wait long.
+- **New tasks are checked by themselves, old ones never.** Only tasks that end while the app runs count, so opening the app doesn't start hours of work. A check by the person and work on files go first. If the model isn't ready, a task is tried three times and then left alone.
+- **Closing the window hides it, and only Quit ends the app.** It says so the first time. The app never hides without an icon, and never ends while files are being saved or put back.
+- **Requests that changed nothing are left out, and their text goes.** The hook runs in every session, so most requests have nothing to do with a protected folder. Copies are still made, because only they show that nothing changed. The text stays for an hour, since another hook can make the tool work on after its end.
+- **Undo removes a folder only if the task made it and it is empty.** Its creation date must lie within the task, the copy from before must not list it, and it must not be a link. Windows itself refuses to remove a folder that holds anything. When in doubt, it stays.
+- **Automatic messages are only marked.** Claude Code's hooks don't say which requests a person typed, so the app never hides or drops one for that.
 - **No folder watcher for now.** Snapshots at the start and end of a task show every change. A watcher could only show them sooner, and it can drop events.
 - **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
 - **The model sets the labels, and the rules guard it.** On 20 cases it had never seen, no unasked change got past it as fine, and 4 of its 27 flags were false. See the [build log](BUILD_LOG.md).
@@ -89,7 +97,9 @@ File contents and paths are untrusted text and may contain instructions aimed at
 
 ## Limits to tell users
 
-Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, empty folders, extra data streams attached to a file, an edit that keeps a file's size and sets its old date back, and anything changed before the first copy finished.
+Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, extra data streams attached to a file, an edit that keeps a file's size and sets its old date back, and anything changed before the first copy finished.
+
+A request that changed nothing can go missing in three rare cases: Esc while the copy at the first end is still being made, a window closed after another hook refused the end, and a folder that was protected and unprotected again during the task. In a task from before version 1.0, undo leaves empty folders where they are.
 
 ## Open questions
 
