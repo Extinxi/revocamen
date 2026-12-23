@@ -1,6 +1,6 @@
 # Task files
 
-One file per piece of work for the building account. It can read the project and write text, but can't run code or use Git.
+One file per piece of work for the builder. It can read the project and write text, but can't run code or use Git.
 
 Each task says:
 
@@ -10,4 +10,4 @@ Each task says:
 - **Limits:** what must not happen
 - **Done when:** the tests or behaviour the reviewer will check
 
-Output is complete files, not fragments, with a note on anything it was unsure about.
+Code follows the documentation rules in `CONTRIBUTING.md`. Output is complete files, not fragments, with a note on anything it was unsure about.

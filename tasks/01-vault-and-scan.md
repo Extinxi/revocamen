@@ -2,7 +2,7 @@
 
 **Goal:** Store safe copies of a protected folder and list what is in it, so that any file can later be read back exactly. Everything else builds on this.
 
-**Read first:** `docs/DESIGN.md`, `CLAUDE.md`
+**Read first:** `docs/DESIGN.md`, `CONTRIBUTING.md`, `CLAUDE.md`
 
 **Interface**
 

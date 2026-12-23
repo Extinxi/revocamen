@@ -4,7 +4,7 @@ A Windows app that checks whether an AI agent did what the user asked and restor
 
 ## How work happens
 
-One account plans and reviews; a second account writes most of the code from task files in `tasks/`. That second account can't run code, so nothing it writes counts as working until the reviewer has run it on Windows.
+A lead plans and reviews, and a builder writes most of the code from task files in `tasks/`. The builder can't run code, so nothing it writes counts as working until the lead has run it on Windows.
 
 Code in `vault`, `scan` and `restore` gets a line-by-line review, because a mistake there destroys someone's files.
 
@@ -18,5 +18,7 @@ Code in `vault`, `scan` and `restore` gets a line-by-line review, because a mist
 ## Style
 
 Python 3.13 with type hints, tested with pytest. User-facing text is short, plain English for people who don't code.
+
+Strangers should be able to read the code and pick it up. `CONTRIBUTING.md` says how code is documented; follow it.
 
 Add an entry to `docs/BUILD_LOG.md` when something is decided or learned. The owner may later ask how the project was made.
