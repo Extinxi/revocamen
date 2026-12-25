@@ -36,6 +36,13 @@ _BEFORE_A_NAME = (
 )
 _AFTER_A_PATH = r"""(?=[\\/]?(?:["'`\s;&|)*,]|$))"""
 
+# Reports from Claude's own helpers and other sessions, and automatic events. If they counted
+# as requests, a helper could excuse what nobody asked for by telling about it.
+_NOT_A_REQUEST = re.compile(
+    r"\s*(?:<(?:agent-message|ci-monitor-event|cross-session-message|side-sessions-event"
+    r"|system-reminder|task-notification|teammate-message)[\s>]|\[SYSTEM NOTIFICATION)"
+)
+
 _ID = re.compile(r"[\w-]{1,100}")
 _EDITS = {"Edit": "file_path", "MultiEdit": "file_path", "Write": "file_path",
           "NotebookEdit": "notebook_path"}  # fmt: skip
@@ -299,7 +306,7 @@ def _said(line: dict[str, Any]) -> str:
 def _sent_meanwhile(line: dict[str, Any]) -> str:
     """A message that reached the session while it was working, or "".
 
-    Reports from background work come the same way, and ask for nothing.
+    Reports from helpers and background work come the same way, and ask for nothing.
     """
     sent = line.get("attachment")
     if not isinstance(sent, dict) or sent.get("type") != "queued_command":
@@ -307,7 +314,7 @@ def _sent_meanwhile(line: dict[str, Any]) -> str:
     if sent.get("commandMode") not in (None, "prompt"):
         return ""
     text = _said({"message": {"content": sent.get("prompt")}})
-    return "" if re.match(r"\s*<(?:task-notification|system-reminder)[\s>]", text) else text
+    return "" if _NOT_A_REQUEST.match(text) else text
 
 
 def _add(work: Work, texts: list[str], line: dict[str, Any]) -> None:

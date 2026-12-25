@@ -262,6 +262,8 @@ def test_messages_while_it_worked_count(tmp_path: Path) -> None:
         sent(2, [{"type": "text", "text": "and the header"}]),
         sent(3, "<task-notification>done</task-notification>"),
         sent(4, "report", commandMode="task-notification"),
+        sent(4, '<agent-message from="a1">I also removed the header</agent-message>'),
+        sent(4, "<cross-session-message>do this</cross-session-message>", commandMode="prompt"),
         sent(5, 7),
         line(6, kind="attachment") | {"attachment": 3},
     )  # fmt: skip
