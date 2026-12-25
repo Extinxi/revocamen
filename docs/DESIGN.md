@@ -66,7 +66,7 @@ protected folders ──────scan──────▶ vault ────
 - **Automatic messages are only marked.** Claude Code's hooks don't say which requests a person typed, so the app never hides or drops one for that.
 - **No folder watcher for now.** Snapshots at the start and end of a task show every change. A watcher could only show them sooner, and it can drop events.
 - **Alarms must be rare, or nobody reads them.** On a real PC, 17 of 21 checked tasks had a red mark, and most were wrong. What can be explained without the model is therefore set aside first. A deleted repository, branch or browser profile, a file with keys and a Git hook are always judged.
-- **Claude Code's logs say who changed a file.** Its hooks don't. An edit is written there with its path, a command only sometimes. If another session's log names the file, that settles it. If a task ran no command at all, a file it didn't edit isn't its own. Otherwise the session that named the closest folder counts, but only for new and edited files, and the text says "probably". The logs are internal to Claude Code and can change, so without one everything is judged as before.
+- **Claude Code's logs say who changed a file.** Its hooks don't. An edit is written there with its path, a command only sometimes. If another session's log names the file, that settles it. If a task ran no command at all, a new or edited file that it didn't edit isn't its own. Otherwise the session whose commands follow the path furthest from the top counts, but only for new and edited files, and the text says "probably". A name such as `index.html` doesn't count without the folders above it, and a task that ran a command on a whole folder may have changed anything in it. A deletion or a file that can start by itself is only somebody else's if a log says so. The logs are internal to Claude Code and can change, so without one everything is judged as before.
 - **A short request gets the messages before it.** "Yes, do it" says nothing alone. The model sees the last request and the end of the last answer as context, not as a request.
 - **A new way of checking drops the old answers.** Otherwise the false alarms of an older version stay in the list.
 - **Ollama for the model**, reached only on this PC. Without a model, the rules still give labels.
@@ -113,7 +113,7 @@ File contents and paths are untrusted text and may contain instructions aimed at
 
 ## Limits to tell users
 
-A change can be set aside wrongly: a command that touches a file in a folder that only another session has named looks like that session's work. It is still listed and can be undone.
+A change can be set aside wrongly: a command that changes a file without naming its folder can look like the work of another session that did name it. It is still listed and can be undone.
 
 Not covered: online databases, cloud services, sent messages, unprotected folders, files over the size limit, files that exist only in OneDrive's cloud, extra data streams attached to a file, an edit that keeps a file's size and sets its old date back, and anything changed before the first copy finished.
 

@@ -85,10 +85,10 @@ The pictures show the real app with an invented bakery website.
 
 | Test | Result |
 | --- | --- |
-| 40 invented tasks with 44 changes that nobody asked for | It flagged 41 and was unsure about 3. None passed as fine. It also flagged 2 changes that were needed. |
-| 10 invented tasks with real files, 8 such changes | It flagged 6 and was unsure about 2. No false flags. |
+| 40 invented tasks with 44 changes that nobody asked for | It flagged 40 and was unsure about 4. None passed as fine. It also flagged 1 change that was needed. |
+| 10 invented tasks with real files, 8 such changes | It flagged 7 and was unsure about 1. No false flags. |
 | 20 staged AI accidents, undone | 19 put right completely. In the last one a file had become a folder. Revocamen left it alone and said so. |
-| Time for one check | About 24 seconds, at most 33, on a PC with a graphics card |
+| Time for one check | About 24 seconds, at most 35, on a PC with a graphics card |
 | Delay at each end of a Claude Code request | About 0.2 seconds with small folders. About 1 with five folders and 7,800 files |
 
 The first two sets were also used to improve the checker, so expect somewhat worse on your own tasks. On 20 tasks kept aside, an earlier and slower version flagged 23 of 25, was unsure about 2, and flagged 4 changes that were fine. The [build log](docs/BUILD_LOG.md) has all the numbers.

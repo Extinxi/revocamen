@@ -20,10 +20,11 @@ INSTALLED = "It belongs to an installed package or a program's own environment."
 BY_GIT = "Git keeps its own records here. They change whenever Git is used."
 SAME = "The text is the same. Only line breaks or spaces changed."
 
-# Made again when they are needed, so not even a deletion matters.
+# Made again when they are needed, so not even a deletion matters. A folder that is only
+# called "cache" can hold anything, so that one counts in a browser's profile alone.
 _CACHES = {
     "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".parcel-cache", ".turbo",
-    "cache", "code cache", "gpucache", "shadercache", "grshadercache", "dawncache",
+    "code cache", "gpucache", "shadercache", "grshadercache", "dawncache",
     "dawngraphitecache", "dawnwebgpucache", "graphitedawncache", "cachestorage", "scriptcache",
 }  # fmt: skip
 _PACKAGES = {"node_modules", "bower_components", "site-packages"}
@@ -37,6 +38,10 @@ _IN_A_PROFILE = {
     "persistentorigintrials", "dips", "history", "preferences", "service worker", "cookies",
 }  # fmt: skip
 ENOUGH_FOR_A_PROFILE = 3
+# Settings of a repository that make Git start a program.
+_GIT_STARTS = re.compile(r"hookspath|command|fsmonitor|askpass|editor|pager|helper|textconv|=\s*!")
+# A browser's databases write the next number and then delete the one before.
+_NUMBERED = re.compile(r"/(?:\d{6}\.(?:log|ldb|sst)|manifest-\d{6})$")
 # Beside a database or a program that is open.
 _WHILE_OPEN = re.compile(r"\.(?:db|sqlite3?)-(?:wal|shm|journal)$|\.(?:log|pid)$")
 # Text where spaces only change how it looks in an editor.
@@ -58,10 +63,21 @@ def by_programs(descriptions: Sequence[Description]) -> list[str]:
         if path.endswith(("/.git/head", "/.git/config")) or path in (".git/head", ".git/config")
         if d.kind in ("deleted", "moved")
     }
-    return [
+    reasons = [
         _reason(description, path, own, profiles, lost)
         for description, path in zip(descriptions, paths)
     ]
+    renewed = {
+        path.rpartition("/")[0]
+        for path, d in zip(paths, descriptions)
+        if d.kind == "created" and _NUMBERED.search(path)
+        if not profiles.isdisjoint(_folders(path))
+    }
+    for n, (path, d) in enumerate(zip(paths, descriptions)):
+        replaced = _NUMBERED.search(path) and path.rpartition("/")[0] in renewed
+        if d.kind == "deleted" and replaced and not reasons[n]:
+            reasons[n] = BY_A_PROGRAM
+    return reasons
 
 
 def _reason(
@@ -80,6 +96,8 @@ def _reason(
     gone = description.kind == "deleted" or EMPTIED in description.facts
 
     if git := next((f for f in folders if f.rpartition("/")[2] == ".git"), None):
+        if path == f"{git}/config" and _GIT_STARTS.search(description.excerpt.lower()):
+            return ""
         return _in_git(path[len(git) + 1 :], gone, git in lost)
     if names & _PACKAGES or not own.isdisjoint(folders):
         # Packages bring certificates and start files of their own. A change to one that was
@@ -89,7 +107,7 @@ def _reason(
         return INSTALLED
     if is_secret_file(path):
         return ""
-    if names & _CACHES:
+    if names & _CACHES or any(f"{profile}/cache" in folders for profile in profiles):
         return BY_A_PROGRAM
     if gone:
         return ""

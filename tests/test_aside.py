@@ -74,6 +74,20 @@ def test_a_browser_profile_is_known_by_what_it_holds() -> None:
     assert by_programs([change(d.path, "deleted") for d in files]) == [""] * 4
 
 
+def test_a_browser_that_replaces_its_numbered_files() -> None:
+    names = ("Preferences", "History", "DIPS", "Local Storage/leveldb/LOG")
+    profile = [change(f"me/Default/{name}", "edited") for name in names]
+    storage = "me/Default/Local Storage/leveldb"
+    old = [change(f"{storage}/{name}", "deleted") for name in ("000012.log", "MANIFEST-000010")]
+    new = change(f"{storage}/000015.log")
+    assert by_programs([*profile, new, *old])[-2:] == [BY_A_PROGRAM] * 2
+    # With nothing in its place, what a site had stored is lost.
+    assert by_programs([*profile, *old])[-2:] == ["", ""]
+    # A person can number files too.
+    assert by_programs([change("notes/000002.log", "edited"), change("notes/000003.ldb"),
+                        change("notes/000001.ldb", "deleted")])[-1] == ""  # fmt: skip
+
+
 def test_a_change_that_leaves_the_text_the_same() -> None:
     assert by_programs([change("a.py", "edited", SAME_TEXT)]) == [SAME]
     assert by_programs([change("a.md", "edited", "1 line added", ONLY_SPACING)]) == [SAME]
@@ -90,3 +104,20 @@ def test_moves() -> None:
 
 def test_folders() -> None:
     assert aside._folders("a/b/c.txt") == ["a", "a/b"]
+
+
+def test_a_folder_that_is_only_called_cache_is_judged() -> None:
+    assert by_programs([change("shop/src/cache/store.py", "edited")]) == [""]
+    assert by_programs([change("Pictures/Cache/me.jpg", "deleted")]) == [""]
+    names = ("Preferences", "History", "DIPS", "Cache/data_1")
+    files = [change(f"me/Default/{name}", "edited") for name in names]
+    assert set(by_programs(files)) == {BY_A_PROGRAM}
+
+
+def test_settings_of_git_that_run_a_program_are_judged() -> None:
+    def config(line: str) -> Description:
+        return Description("app/.git/config", "edited", ("1 line added",), line)
+
+    assert by_programs([config('+ [branch "main"]\n+ remote = origin')]) == [BY_GIT]
+    for line in ("+ hooksPath = tools", "+ sshCommand = run.exe", "+ fsmonitor = x", "+ st = !run"):
+        assert by_programs([config(line)]) == [""], line

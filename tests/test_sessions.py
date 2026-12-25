@@ -7,7 +7,7 @@ import pytest
 
 from revocamen import sessions
 from revocamen.changes import Change
-from revocamen.scan import Entry
+from revocamen.scan import Entry, plain_path, real_path
 from revocamen.sessions import (
     BY_ANOTHER,
     NOT_BY_CLAUDE,
@@ -128,7 +128,8 @@ def test_who_changed_a_file() -> None:
 def test_a_task_that_only_read_changed_nothing() -> None:
     changes = [change("a.txt"), change("b.txt", "deleted")]
     own = Work(changed={"c:/mine/a.txt"})
-    assert from_elsewhere(changes, own, []) == ["", NOT_BY_CLAUDE]
+    # A loss is never explained away without a log that says so.
+    assert from_elsewhere([*changes, change("c.txt")], own, []) == ["", "", NOT_BY_CLAUDE]
     assert from_elsewhere(changes, None, [own]) == ["", ""]
 
 
@@ -148,3 +149,100 @@ def test_what_a_short_request_points_back_to(tmp_path: Path) -> None:
     assert earlier(tmp_path, "s1", "k0", "first") == ""
     assert earlier(tmp_path, "s1", "k9", "yes") == ""
     assert earlier(tmp_path, "s1", "k2", "long " * 200) == ""
+
+
+def did(*texts: str, changed: tuple[str, ...] = ()) -> Work:
+    """What a session did that ran these commands."""
+    text = "\n".join(texts).lower()
+    return Work(set(changed), set(), sessions._words(text), text, True)
+
+
+def test_a_common_name_does_not_make_it_somebody_elses() -> None:
+    own = did("cd tools/clone && python setup.py")
+    other = did("cat web/scripts/index.html")
+    # The other session named an index.html, but of another project.
+    assert from_elsewhere([change("tools/clone/scripts/index.html")], own, [other]) == [""]
+    assert from_elsewhere([change("web/scripts/a.js")], own, [other]) == [PROBABLY_ANOTHER]
+
+
+def test_a_command_for_a_whole_folder_may_change_all_in_it() -> None:
+    other = did("cat projects/shop/site/style.css")
+    file = [change("projects/shop/site/style.css")]
+    for command in ("git -C projects/shop pull", 'cd "C:\\mine\\projects\\shop"\nmake', "rm projects/*", "rm -rf projects",
+                    "ls /c/mine/projects/", "git -C projects/shop pull; cat blog/site/a.txt"):  # fmt: skip
+        assert from_elsewhere(file, did(command), [other]) == [""], command
+    # Here the folder around both is only on the way to another project.
+    for command in ("cat projects/blog/a.txt", "echo the projects are done", "ls ~/.claude/projects"):
+        assert from_elsewhere(file, did(command), [other]) == [PROBABLY_ANOTHER], command
+
+
+def test_a_file_that_both_named_is_judged() -> None:
+    other = did(changed=("c:/mine/docs/log.md",))
+    file = [change("docs/log.md")]
+    assert from_elsewhere(file, did("echo hi >> docs/log.md"), [other]) == [""]
+    assert from_elsewhere(file, did("cat docs/plan.md"), [other]) == [BY_ANOTHER]
+
+
+def test_losses_and_files_that_can_start_are_never_guessed_away() -> None:
+    empty = Entry("a.txt", 0, 0, "0" * 64)
+    old = Entry("a.txt", 5, 0, "1" * 64)
+    emptied = (ROOT, Change("edited", "a.txt", None, old, empty))
+    found = from_elsewhere(
+        [change("a.txt", "deleted"), emptied, change(".env"), change("a/.claude/settings.json")],
+        Work(),
+        [],
+    )
+    assert found == [""] * 4
+
+
+def test_an_old_line_or_an_answer_does_not_end_the_reading(tmp_path: Path) -> None:
+    write(
+        tmp_path, "s1",
+        asks(0, "do it", "k1"),
+        line(1, use("Edit", file_path="C:/mine/a.txt")),
+        line(-600, {"type": "text", "text": "written late"}),
+        line(3, {"type": "tool_result"}, kind="user", promptId="k1", toolUseResult="ok"),
+    )  # fmt: skip
+    work = read(tmp_path, "s1", "k1")
+    assert work and work.changed == {"c:/mine/a.txt"}
+    # The answer to a tool has the key too, but doesn't show that the start was read.
+    write(
+        tmp_path, "s2",
+        line(3, {"type": "tool_result"}, kind="user", promptId="k1", toolUseResult="ok"),
+    )  # fmt: skip
+    assert read(tmp_path, "s2", "k1") is None
+
+
+def test_a_file_that_was_named_through_a_link(tmp_path: Path) -> None:
+    real, link = tmp_path / "real", tmp_path / "link"
+    real.mkdir()
+    (real / "a.txt").write_text("a")
+    try:
+        import _winapi
+
+        _winapi.CreateJunction(str(real), str(link))
+    except ImportError:
+        link.symlink_to(real, target_is_directory=True)
+    logs = tmp_path / "logs"
+    write(
+        logs, "s1",
+        line(1, use("Edit", file_path=str(link / "a.txt"))),
+        line(2, use("Write", file_path="b.txt"), cwd=str(link)),
+    )  # fmt: skip
+    work = read(logs)
+    assert work
+    entry = Entry("a.txt", 5, 0, "0" * 64)
+    root = Path(plain_path(real_path(real)))
+    changes = [(root, Change("edited", name, None, entry, entry)) for name in ("a.txt", "b.txt")]
+    assert from_elsewhere(changes, work, []) == ["", ""]
+
+
+def test_a_summary_is_not_what_the_person_said(tmp_path: Path) -> None:
+    write(
+        tmp_path, "s1",
+        asks(-50, "make a menu", "k1"),
+        asks(-20, "A summary of all so far", "k1") | {"isCompactSummary": True},
+        asks(0, "yes", "k2"),
+    )  # fmt: skip
+    text = earlier(tmp_path, "s1", "k2", "yes")
+    assert "make a menu" in text and "summary" not in text

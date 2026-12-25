@@ -20,13 +20,21 @@ from revocamen.asked import assignment
 from revocamen.changes import Change
 from revocamen.check import may_start_by_itself
 from revocamen.describe import cut, is_secret_file
+from revocamen.scan import plain_path, real_path
 
 BLOCK = 1 << 20
 MOST_BYTES = 150_000_000  # of one log; more than that is not known
-SLACK_NS = 60 * 1_000_000_000  # lines can be a little out of order
+SLACK_NS = 3600 * 1_000_000_000  # lines can be out of order, in real logs by some minutes
 SHORT = 400  # characters; a longer request says enough by itself
 EARLIER_CHARS = 1_200  # of one earlier message
 LOOK_BACK_BYTES = 5_000_000
+
+# Around a path that ends here. Without the first, any sentence with the word would count.
+_BEFORE_A_NAME = (
+    r"""(?:["'`=]|(?:\b(?:cd|pushd|rm|rmdir|del|mv|move|cp|copy|git|remove-item|move-item"""
+    r"""|copy-item)|\s--?[a-z][\w-]*)(?:\s+--?[\w-]+)*\s+)"""
+)
+_AFTER_A_PATH = r"""(?=[\\/]?(?:["'`\s;&|)*,]|$))"""
 
 _ID = re.compile(r"[\w-]{1,100}")
 _EDITS = {"Edit": "file_path", "MultiEdit": "file_path", "Write": "file_path",
@@ -55,10 +63,21 @@ class Work:
     text: str = ""  # the same as one text, for names with a space
     # Whether it used something that can change files without saying which.
     anything: bool = False
+    _whole: dict[tuple[str, str], bool] = field(default_factory=dict)  # answers of `took_whole`
 
     def names(self, name: str) -> bool:
         """Whether its commands, folders or files name this file or folder."""
         return name in (self.text if " " in name else self.words)
+
+    def took_whole(self, name: str, above: str) -> bool:
+        """Whether it named this folder for itself and not only on the way to something in
+        it. A command such as `git -C shop pull` can change anything in there. `above` is
+        the folder that it is in, so that another one with the same name doesn't count."""
+        if (name, above) not in self._whole:
+            before = rf"(?:{_BEFORE_A_NAME}|(?<![\w.\-]){re.escape(above)}[\\/]+)"
+            found = re.search(f"{before}{re.escape(name)}{_AFTER_A_PATH}", self.text)
+            self._whole[name, above] = found is not None
+        return self._whole[name, above]
 
 
 def read_work(
@@ -75,12 +94,13 @@ def read_work(
     work, missing = Work(), set(keys)
     texts: list[str] = []
     try:
-        files = [log, *(log.with_suffix("") / "subagents").glob("*.jsonl")]
+        files = [log, *(log.with_suffix("") / "subagents").rglob("*.jsonl")]
         for file in files:
             if file != log and file.stat().st_mtime_ns < since_ns:
                 continue
             for line in _lines(file, since_ns - SLACK_NS, MOST_BYTES):
-                missing.discard(line.get("promptId"))
+                if line.get("type") == "user" and _said(line):  # not the answer to a tool
+                    missing.discard(line.get("promptId"))
                 if since_ns <= _time(line) <= until_ns:
                     _add(work, texts, line)
     except (OSError, ValueError):
@@ -88,8 +108,16 @@ def read_work(
     if missing:
         return None
     work.text = "\n".join(texts)
-    work.words = set(re.findall(r"[\w.\-]+", work.text))
+    work.words = _words(work.text)
+    # Protected folders are known by their real place, and a log can name a way there.
+    work.changed |= {_real_key(path) for path in work.changed}
+    work.deleted |= {_real_key(path) for path in work.deleted}
     return work
+
+
+def _words(text: str) -> set[str]:
+    found = set(re.findall(r"[\w.\-]+", text))
+    return found | {word.rstrip(".") for word in found}  # at the end of a sentence
 
 
 def from_elsewhere(
@@ -98,7 +126,8 @@ def from_elsewhere(
     """Return for each change why it isn't from the task that did `own`, or "" if it may be.
 
     A change comes with its protected folder. `others` did the tasks at the same time.
-    A deletion is only ever put down to somebody else if a log says so.
+    A deletion, or a file that can start by itself, is only ever put down to somebody else
+    if a log says so.
     """
     if own is None:
         return ["" for _ in changes]
@@ -109,25 +138,35 @@ def _elsewhere(folder: Path, change: Change, own: Work, others: Sequence[Work]) 
     keys = {_key(folder / path) for path in (change.path, change.old_path) if path}
     if keys & (own.changed | own.deleted):
         return ""
+    names = change.path.lower().split("/")
+    mine = _closest(own, names)
     if any(keys & (o.deleted if change.kind == "deleted" else o.changed) for o in others):
-        return BY_ANOTHER
-    if not own.anything:
-        return NOT_BY_CLAUDE
+        # If a command of this task names the same file, both may have changed it.
+        return "" if own.anything and mine == len(names) else BY_ANOTHER
     emptied = change.after is not None and change.after.size == 0
     if change.kind in ("deleted", "moved") or emptied:
         return ""
     if is_secret_file(change.path) or may_start_by_itself(change.path):
         return ""
-    # Who has named a folder or file closest to this one? The task itself wins a draw.
-    names = change.path.lower().split("/")
-    mine = _closest(own, names)
+    if not own.anything:
+        return NOT_BY_CLAUDE
+    # Who has named a folder or file closest to this one? The task itself wins a draw, and
+    # also if it worked on a whole folder around it.
+    above = [folder.name.lower(), *names]
+    if any(own.took_whole(name, above[n]) for n, name in enumerate(names[:mine])):
+        return ""
     if any(_closest(other, names) > mine for other in others):
         return PROBABLY_ANOTHER
     return ""
 
 
 def _closest(work: Work, names: Sequence[str]) -> int:
-    return max((n for n, name in enumerate(names, 1) if work.names(name)), default=0)
+    """How many parts of a path a session named, from the top. A common name such as
+    index.html says nothing without the folders above it."""
+    for n, name in enumerate(names):
+        if not work.names(name):
+            return n
+    return len(names)
 
 
 def earlier(logs: Path, session: str, key: str, request: str) -> str:
@@ -140,7 +179,7 @@ def earlier(logs: Path, session: str, key: str, request: str) -> str:
     found, answer = False, ""
     try:
         for line in _lines(log, 0, LOOK_BACK_BYTES, partly=True):
-            if line.get("isSidechain") or line.get("isMeta"):
+            if any(line.get(mark) for mark in ("isSidechain", "isMeta", "isCompactSummary")):
                 continue
             if line.get("promptId") == key:
                 found = True
@@ -263,6 +302,7 @@ def _add(work: Work, texts: list[str], line: dict[str, Any]) -> None:
         given = given if isinstance(given, dict) else {}
         if name in _EDITS:
             if isinstance(path := given.get(_EDITS[name]), str) and path:
+                path = _from_folder(line, path)
                 work.changed.add(_key(path))
                 texts.append(path.lower())
             else:
@@ -285,7 +325,26 @@ def _add(work: Work, texts: list[str], line: dict[str, Any]) -> None:
             for entry in entries if isinstance(entries, list) else []:
                 path = entry.get("filePath") if isinstance(entry, dict) else entry
                 if isinstance(path, str) and path:
-                    paths.add(_key(path))
+                    paths.add(_key(_from_folder(line, path)))
+
+
+def _from_folder(line: dict[str, Any], path: str) -> str:
+    """The whole path. A few are relative to the folder that the session was in."""
+    cwd = line.get("cwd")
+    if re.match(r"[\\/]|[A-Za-z]:", path) or not isinstance(cwd, str):
+        return path
+    return f"{cwd}/{path}"
+
+
+def _real_key(key: str) -> str:
+    """The same place with links resolved, as far as it can be found."""
+    if not re.match(r"[a-z]:/", key):
+        return key  # not on a disk of this PC, and asking the network could take long
+    folder, _, name = key.rpartition("/")
+    try:
+        return f"{_key(plain_path(real_path(f'{folder}/')))}/{name}".replace("//", "/")
+    except (OSError, ValueError):
+        return key
 
 
 def _key(path: Path | str) -> str:

@@ -2,6 +2,18 @@
 
 What was done, why, and what was learned. Newest first.
 
+## 2026-12-25: Too many red marks in ordinary work
+
+- The owner saw red marks all over ordinary project work and asked whether it was a fault. It was: most of them were on files that no request ever mentions, on work by another Claude task at the same time, or came from a request that was too short or too long for the checker to see what it was about.
+- Tried on 95 real tasks, on copies, before the release. That found faults that the tests had missed:
+  - A name such as `index.html` or `README.md` in another session's log was enough to put a file down to that session. Hundreds of files that a task had made itself were hidden as "probably another task". A name now counts only together with the folders above it, and a task that ran a command on a whole folder may have changed anything in it.
+  - A file that was deleted while Claude only read was set aside, though the code's own description promised otherwise.
+  - A user's folder called `cache` was taken for a program's, and so was an edit that makes Git start a program.
+  - Lines in a log can be out of order by some minutes. The search stopped after one, and could miss the start.
+- A log that is locked or whose start can't be found counts as not known, and then nothing is put down to somebody else.
+- Reading the logs took at most 0.5 seconds for a task, also with a log of 89 MB and with 21 other tasks at the same time.
+- Not solved: a message that the user sends while Claude is working is not part of the request, so what it asks for can be flagged. It happened in 16 of the 95 tasks. Work by a session that runs somewhere else leaves no log on this PC, so it can't be told apart either.
+
 ## 2026-12-23: A shorter wait, and missed tasks
 
 - Measured first, on five real folders with 7,800 files, in medians of five runs: about 1.4 seconds went to the folders at each end of a request, and 0.95 of those to reading access rules. Starting the program took 0.13.
