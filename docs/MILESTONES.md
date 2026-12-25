@@ -13,6 +13,8 @@ The project is complete. These are the steps it was built in. Each one counted a
 
 9. **Version 1.2 (done).** A shorter wait in Claude Code, and catching up on tasks that ended while the app was closed. *Check:* access rules read the fast way are the same as before for every file in real folders, and a missed task is checked at the next start.
 
+10. **Version 1.3.** Fewer false alarms in ordinary project work. *Check:* the tasks of a real PC, checked again, show far fewer red marks, and the staged accidents and test cases score no worse.
+
 ## Ideas, not planned
 
 - **Other AI tools, without extra steps.** Codex would come first: it has `UserPromptSubmit` and `Stop` hooks like Claude Code, in `%USERPROFILE%\.codex\hooks.json`, and supports Windows. The person must approve the hook once inside Codex. Gemini CLI has hooks too. Cursor and VS Code change how they read other tools' hooks. A tool is only added when it works by itself and has been tried with the real program.

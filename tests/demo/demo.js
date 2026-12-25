@@ -10,10 +10,12 @@
     change('0:2', 'moved', 'Photos/Summer/08 August/beach-02.jpg', 'unsure', 'The checks of this change did not agree. One says: the photo was taken in September.', { old_path: 'Photos/beach-02.jpg' }),
     change('0:3', 'created', 'Photos/Summer/index.html', 'needed', 'A page that shows the sorted folders.'),
     ...Array.from({ length: 24 }, (_, n) => change(`0:${n + 4}`, 'moved', `Photos/Summer/0${6 + n % 3} ${['June', 'July', 'August'][n % 3]}/holiday-${String(n + 1).padStart(2, '0')}.jpg`, 'asked', 'It moves a summer photo to the folder of its month.', { old_path: `Photos/holiday-${String(n + 1).padStart(2, '0')}.jpg` })),
+    change('0:28', 'edited', 'Photos/viewer/viewer.log', 'aside', 'Programs write files like this by themselves.', { source: 'rule' }),
+    change('0:29', 'created', 'Recipes/soup.md', 'aside', 'Another Claude task that ran at the same time changed this file.', { source: 'rule' }),
   ];
   const base = { tool: 'claude-code', ending: 'done', overlaps: [], problems: [], version: '1/2', settled: true };
   const list = [
-    { ...base, id: 4, requests: ['Sort my summer photos into one folder per month'], started_ms: now - 6e5, ended_ms: now - 4.6e5, changes: 28, not_asked: 2, unsure: 1 },
+    { ...base, id: 4, requests: ['Sort my summer photos into one folder per month'], started_ms: now - 6e5, ended_ms: now - 4.6e5, changes: 30, not_asked: 2, unsure: 1, aside: 2 },
     { ...base, id: 3, requests: ['make the prices in the cart show two decimals'], started_ms: now - 9e6, ended_ms: now - 8.9e6, changes: 3, not_asked: 0, unsure: 0 },
     { ...base, id: 2, requests: ['Correct the spelling in my essay about owls. Only the spelling, please.'], started_ms: now - 9e7, ended_ms: now - 8.96e7, changes: 1, not_asked: null, unsure: null },
     { ...base, id: 1, requests: ['clean up the downloads folder'], started_ms: now - 2e8, ended_ms: null, ending: 'not seen', changes: null, not_asked: null, unsure: null, problems: ['Its end was not seen. Its changes run up to the next copy, so later ones may be among them.'] },
@@ -26,7 +28,7 @@
     model_ready: () => true, finish_welcome: () => null, pick: () => null,
     choices: () => ({ check_by_itself: true, notify: true, stay_open: true, start_with_windows: false }), choose: () => null,
     look: () => 'windows', choose_look: () => null, open_project: () => null,
-    version: () => ({ version: '1.1.0', guide: true }), open_guide: () => null,
+    version: () => ({ version: '1.3.0', guide: true }), open_guide: () => null,
     visible_task: (id) => id === null ? null : ({ version: '1/2', settled: true, checked: id === 4 || id === 3, checking: null }),
     tasks: () => list, count: () => null,
     claude_preview: () => ({ file: 'C:\\Users\\Kim\\.claude\\settings.json', command: ['Revocamen.exe', 'hook'] }),

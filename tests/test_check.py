@@ -231,7 +231,7 @@ def test_many_changes_are_split_and_none_is_lost() -> None:
 def test_long_run_is_judged_as_one() -> None:
     model = FakeModel()
     made = [
-        Description(f"web/node_modules/p{n}/index.js", "created", ("New file",), "+ x")
+        Description(f"web/vendor/p{n}/index.js", "created", ("New file",), "+ x")
         for n in range(300)
     ]
     found = run(model, edited("package.json"), *made)
@@ -240,6 +240,39 @@ def test_long_run_is_judged_as_one() -> None:
     assert "300 files created" in model.asked[0][1]
     assert "299 similar changes" in found[-1].reason
     assert "similar" not in found[0].reason
+
+
+def test_a_copied_project_is_judged_as_one() -> None:
+    model = FakeModel()
+    git = ("HEAD", "refs/remotes/origin/HEAD", "objects/a")
+    names = [f".git/{name}" for name in git] + ["README.md", "LICENSE"]
+    names += [f"src/{n}.{n}" for n in range(9)]
+    made = [Description(f"tools/theirs/{name}", "created", ("New file",), "") for name in names]
+    found = run(model, edited("a.txt"), *made)
+    assert [f.label for f in found] == ["asked"] + ["aside"] * 3 + ["asked"] * 11
+    assert len([step for step, _ in model.asked if step == "alone"]) == 2
+
+
+def test_what_is_set_aside_never_reaches_the_model() -> None:
+    model = FakeModel("not_asked", "not_asked", "not_asked")
+    steps: list[Progress] = []
+    changes = [edited("web/node_modules/x.js"), edited("a.txt"), edited("theirs.txt")]
+    found = run(model, *changes, progress=steps.append, elsewhere=["", "", "Somebody else."])
+    assert [f.label for f in found] == ["aside", "not_asked", "aside"]
+    assert found[2].reason == "Somebody else." and not found[2].on_top
+    assert all("theirs.txt" not in user and "x.js" not in user for _, user in model.asked)
+    assert all(len(step.findings) in (0, 3) for step in steps) and steps[-1].findings
+    # Known without a model, and without a request.
+    assert run(None, changes[0], request="")[0].label == "aside"
+
+
+def test_what_was_said_before_is_only_context() -> None:
+    model = FakeModel()
+    run(model, request="yes", earlier=f"Shall I add a menu? token={FAKE_KEY}")
+    assert all("add a menu" in user and FAKE_KEY not in user for _, user in model.asked)
+    assert all(user.index("add a menu") < user.index("REQUEST:") for _, user in model.asked)
+    run(plain := FakeModel(), request="yes")
+    assert all(module.BEFORE not in user for _, user in plain.asked)
 
 
 def test_special_files_stay_out_of_a_long_run() -> None:

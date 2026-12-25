@@ -4,6 +4,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,10 +12,12 @@ import pytest
 
 from conftest import windows, write
 from revocamen import bridge as module
-from revocamen.bridge import Bridge
+from revocamen.bridge import METHOD_USED, Bridge
 from revocamen.check import LOST, ModelGone
+from revocamen.sessions import BY_ANOTHER, NOT_BY_CLAUDE
 from revocamen.tasks import AT_END, UNFINISHED, Tasks
 from revocamen.vault import Vault, VaultError
+from revocamen.watch import DONE_UNTIL
 
 HOSTILE = '<img src=x onerror=alert(1)>"\'&\u202e\n</script>'
 
@@ -352,6 +355,60 @@ def test_automatic_messages_are_labelled(app: App) -> None:
         task = app.bridge._tasks.start("claude-code", text)
         assert app.get("task", task)["automatic"] is expected
         app.bridge._tasks.end(task, "done")
+
+
+def keep_log(app: App, session: str, *lines: dict[str, Any]) -> None:
+    """Write a log as Claude Code does."""
+    file = app.settings.parent / "projects" / "p" / f"{session}.jsonl"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    now = datetime.now(UTC).isoformat()
+    file.write_text("".join(json.dumps({"timestamp": now} | line) + "\n" for line in lines))
+
+
+def test_changes_from_another_task_are_set_aside(app: App) -> None:
+    write(app.root / "a.txt", b"one")
+    app.protect()
+    mine = app.tasks.start("claude-code", "change a.txt", "s1", "k1")
+    other = app.tasks.start("claude-code", "write extra.txt", "s2", "k2")
+
+    def used(path: Path) -> dict[str, Any]:
+        call = {"type": "tool_use", "name": "Write", "input": {"file_path": str(path)}}
+        return {"type": "assistant", "message": {"content": [call]}}
+
+    asked = {"type": "user", "message": {"content": "go"}}
+    keep_log(app, "s1", asked | {"promptId": "k1"}, used(app.root / "a.txt"))
+    keep_log(app, "s2", asked | {"promptId": "k2"}, used(app.root / "extra.txt"))
+    (app.root / "a.txt").write_bytes(b"two")
+    (app.root / "extra.txt").write_bytes(b"from the other")
+    (app.root / "third.txt").write_bytes(b"from the person")
+    app.tasks.end(mine, "done")
+    app.tasks.end(other, "done")
+    app.do("check", mine)
+    shown = {c["path"]: (c["label"], c["reason"]) for c in app.get("task", mine)["changes"]}
+    assert shown["a.txt"][0] == "asked"
+    assert shown["extra.txt"] == ("aside", BY_ANOTHER)
+    assert shown["third.txt"] == ("aside", NOT_BY_CLAUDE)
+    assert app.bridge._to_tell(mine, app.get("task", mine)["version"]) == (0, 0)
+    assert app.get("tasks")[1]["aside"] == 2
+
+
+def test_without_a_log_every_change_is_judged(app: App) -> None:
+    task = app.usual_task()
+    app.do("check", task)
+    assert "aside" not in {change["label"] for change in app.get("task", task)["changes"]}
+
+
+def test_answers_of_an_older_checker_are_dropped_once(app: App) -> None:
+    task = app.usual_task()
+    app.do("check", task)
+    app.bridge._forget_old_answers()
+    assert app.get("task", task)["checked"]
+    app.bridge._remember(METHOD_USED, 1)
+    app.bridge._forget_old_answers()
+    assert not app.get("task", task)["checked"]
+    ended = app.tasks.list()[0].ended_ns
+    assert ended and app.bridge._recall(DONE_UNTIL, None) < ended
+    assert [key[0] for key in app.bridge._missed(app.bridge._recall(DONE_UNTIL, 0), ended)] == [task]
 
 
 def test_an_old_page_can_not_undo_a_task_that_went_on(app: App) -> None:

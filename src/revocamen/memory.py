@@ -88,6 +88,11 @@ class Memory:
             ).fetchone()
         return None if row is None else [Finding(**finding) for finding in json.loads(row[0])]
 
+    def forget_answers(self) -> int:
+        """Drop every answer of the checker, and return how many there were."""
+        with self._change() as db:
+            return db.execute("DELETE FROM answers").rowcount
+
     def save_count(self, task_id: int, version: str, changes: int) -> None:
         """Keep the number of changes, so that the list of tasks opens fast."""
         with self._change() as db:

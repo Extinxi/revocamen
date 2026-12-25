@@ -425,6 +425,18 @@ class Tasks:
             known = _with_key(db, tool, session, key) if key else None
             return known or _running(db, tool, session)
 
+    def session(self, task_id: int) -> tuple[str, tuple[str, ...]]:
+        """Return the tool's name for the session a task belongs to, and the keys of its
+        requests in their order. Both can be empty, also if there is no such task."""
+        with self._transaction() as db:
+            row = db.execute("SELECT session FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            keys = db.execute(
+                "SELECT key FROM requests WHERE task_id = ? AND notice != 1 AND key != '' "
+                "ORDER BY id",
+                (task_id,),
+            ).fetchall()
+        return row[0] if row else "", tuple(key for (key,) in keys)
+
     def snapshots(self, task_id: int) -> dict[Path, tuple[int | None, int | None]]:
         """Return the snapshots before and after a task, per folder. `restore` needs them.
 

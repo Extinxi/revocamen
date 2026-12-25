@@ -8,6 +8,7 @@ const WORDS = {
   unsure: { sign: '?', word: 'Unsure' },
   needed: { sign: '✓', word: 'Needed for it' },
   asked: { sign: '✓', word: 'Asked for' },
+  aside: { sign: '–', word: 'Set aside' }, // says nothing about whether the AI did what was asked
 };
 const KINDS = { created: 'New file', edited: 'Changed', deleted: 'Deleted', moved: 'Moved' };
 const TOOLS = { 'claude-code': 'Claude Code', pasted: 'Pasted request' }; // the last one only in tasks from before 1.1.0
@@ -446,7 +447,7 @@ function summary(task) {
   if (task.not_asked === null) return plain('Not checked');
   if (task.not_asked) return tag('not_asked', `${task.not_asked} not asked for`);
   if (task.unsure) return tag('unsure', `${task.unsure} unsure`);
-  return plain('As you asked');
+  return plain(task.aside && task.aside === task.changes ? 'Nothing to look at' : 'As you asked');
 }
 
 // After a click on a notification. If the task is open already, the person's ticks stay.
@@ -520,7 +521,7 @@ function showTask(id, kept = null) {
       busy = true;
       try { await follow(await call('check', id), place); renew('The check is done.'); } finally { busy = false; }
     }, task.checked ? 'plain' : 'do');
-    const labels = ['not_asked', 'unsure', 'needed', 'asked'].map((label) => [label, task.changes.filter((c) => c.label === label).length]).filter(([, n]) => n);
+    const labels = ['not_asked', 'unsure', 'needed', 'asked', 'aside'].map((label) => [label, task.changes.filter((c) => c.label === label).length]).filter(([, n]) => n);
     top.push(card(el('div', { className: 'setting wraps' }, el('div', {},
       el('div', { className: 'row' }, task.checked ? labels.map(([label, n]) => tag(label, `${n.toLocaleString()} ${WORDS[label].word.toLowerCase()}`)) : el('b', {}, many(task.changes.length, 'change'))),
       el('span', { className: 'soft small' }, task.checked ? 'The local model can be wrong. Read the list before you undo.' : 'The local model can say which ones you asked for. It takes about half a minute.')), check)), place);
@@ -528,7 +529,7 @@ function showTask(id, kept = null) {
     const first = task.changes.filter((c) => c.on_top);
     const rest = task.changes.filter((c) => !c.on_top);
     const groups = [['Look at these first', first, true]];
-    if (task.checked) for (const label of ['not_asked', 'unsure', 'needed', 'asked']) groups.push([WORDS[label].word, rest.filter((c) => c.label === label), label === 'not_asked' || label === 'unsure']);
+    if (task.checked) for (const label of ['not_asked', 'unsure', 'needed', 'asked', 'aside']) groups.push([WORDS[label].word, rest.filter((c) => c.label === label), label === 'not_asked' || label === 'unsure']);
     else groups.push([first.length ? 'All other changes' : 'Changes', rest, true]);
     if (kept && kept.version === task.version) { touched = true; kept.ticks.forEach((change) => ticked.add(change)); }
     else for (const change of task.changes) if (task.checked && change.label === 'not_asked') ticked.add(change.id);

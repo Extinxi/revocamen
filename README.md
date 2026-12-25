@@ -22,7 +22,7 @@ Checks whether an AI did what you asked, and puts your files back when it didn't
 
 ---
 
-> **Version 1.2.** Tried with the real Claude Code on one Windows 11 PC, with test files. Keep a separate backup of anything you can't lose. [What it can't do](#what-it-cant-do) is below.
+> **Version 1.3.** Tried with the real Claude Code on one Windows 11 PC, with test files. Keep a separate backup of anything you can't lose. [What it can't do](#what-it-cant-do) is below.
 
 ![A task in Revocamen: the request was to change the opening hours, and three other changes are marked as not asked for](docs/assets/task.png)
 
@@ -47,7 +47,7 @@ The [guide](docs/GUIDE.md) explains the rest, also how to remove it.
 
 | Problem | What Revocamen does |
 | --- | --- |
-| The AI says "done", and you can't tell what else it touched. | Compares every change with your request and marks it as asked for, needed, not asked for or unsure. |
+| The AI says "done", and you can't tell what else it touched. | Compares every change with your request and marks it as asked for, needed, not asked for or unsure. What programs write by themselves is set aside. |
 | An AI tool's own undo often misses files that a command changed or deleted. | Watches the folders themselves, so it doesn't matter how a file was changed. |
 | Many of the worst accidents happen outside the project folder. | You choose which folders to protect, including personal ones. |
 | Undo can overwrite your own newer work. | Warns you first, and saves the current state so that every undo can be undone. |
@@ -98,7 +98,7 @@ The first two sets were also used to improve the checker, so expect somewhat wor
 - Work with other AI tools. It only records requests to Claude Code.
 - Bring back online databases, cloud services, sent messages or folders you didn't protect.
 - Protect its copies from other programs. Anything that runs as your Windows user could delete them. The [security notes](SECURITY.md) explain this.
-- Tell your own changes from the AI's, if you work in the same folder at the same time.
+- Always tell your own changes from the AI's, if you work in the same folder at the same time.
 - Always be right. The local model makes mistakes, so look at the list yourself too.
 
 Not tested: Windows 10, OneDrive while it syncs, files that are only online, network folders, a full disk, and other local models.

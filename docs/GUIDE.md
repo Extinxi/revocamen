@@ -40,16 +40,18 @@ Folders that the task made are removed too, if they are empty after the undo. A 
 | Needed for it | Not mentioned, but the request can't be done without it |
 | Not asked for | Nothing in the request explains it |
 | Unsure | The checks disagreed, so look yourself |
+| Set aside | It says nothing about whether Claude did what you asked: a file that a program writes by itself, a change of line breaks only, or something that came from another task or from you |
 
 The local model makes mistakes. Read the list before you undo, and also when everything looks fine.
 
 ## Good to know
 
-- **Your own work during a task looks like the AI's.** Revocamen sees that a file changed, not who changed it.
+- **Your own work during a task can look like the AI's.** Revocamen sees that a file changed. Claude Code's own logs often tell who did it, but not always.
 - **Requests that changed nothing aren't in the list.** If you ask Claude Code something and no saved folder changes, the task is left out, and the text of your request is deleted after an hour or at your next request. If Revocamen can't be sure that nothing changed, the task stays.
 - **Some tasks look automatic.** Claude Code also sends messages by itself, for example when background work is done. It doesn't say which ones, so Revocamen only marks those that look like it.
-- **Two tasks at once see each other's changes.** Revocamen says so on the page of the task. Then look at who did what before you undo.
+- **Two tasks at once see each other's changes.** Revocamen sets aside what it can tell is from the other one, and says so on the page of the task. It can miss some, so look at who did what before you undo.
 - **Copies take room.** **Settings → Saved copies** shows how much. Old ones go only when you ask.
+- **Reading a file never counts.** Only files that were made, changed, moved or deleted are listed.
 - **It isn't a backup.** The copies are on the same disk, and any program you run could delete them.
 - **It works with Claude Code only.** What other AI tools do isn't recorded as a task.
 - **It can't undo** what happened online, in sent messages, or in folders you didn't protect.

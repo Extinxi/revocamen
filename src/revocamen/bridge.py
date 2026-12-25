@@ -13,7 +13,6 @@ that Python made can be carried out.
 import functools
 import hashlib
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -26,15 +25,31 @@ from typing import Any
 from uuid import uuid4
 
 from revocamen import __version__, claude_code, startup, storage
+from revocamen.asked import assignment, looks_automatic
 from revocamen.changes import Change, ChangeSet, folders_above, path_key
 from revocamen.check import LOST, NO_ANSWER, NO_MODEL, Finding, Model, Progress, check
 from revocamen.describe import EMPTIED, Description, describe
+from revocamen.hook import TOOL
 from revocamen.jobs import Busy, Job, Jobs
 from revocamen.memory import Memory
 from revocamen.restore import Plan, Step, apply, bring_back, plan
 from revocamen.scan import long_path, plain_path, real_path
-from revocamen.tasks import AT_END, PASTED, UNFINISHED, Folder, Task, Tasks
+from revocamen.sessions import earlier, from_elsewhere, read_work
+from revocamen.tasks import (
+    AT_END,
+    COMMAND_FROM_BEFORE,
+    PASTED,
+    UNFINISHED,
+    Folder,
+    Task,
+    Tasks,
+)
 from revocamen.vault import Vault, VaultError
+from revocamen.watch import DONE_UNTIL, OLDEST_MISSED_NS, TRIED
+
+# Goes up when the checker changes so much that its earlier answers mislead.
+METHOD = 2
+METHOD_USED = "check_method"
 
 MOST_TASKS = 200
 MOST_FACTS = 40  # changes described in one call
@@ -54,14 +69,6 @@ MOST_WATCHED = 50  # the newest tasks, which are looked at every few seconds
 MOST_LOOKED_BACK = 500  # the newest tasks, among which missed ones are looked for
 # After this long, copies that a task still waits for were cut off and won't come.
 COPYING_NS = 10 * 60 * 1_000_000_000
-
-# Claude Code sends some messages by itself, and its hooks don't say which. These are the
-# marks that such messages are known to begin with. A person can also paste one, so it is
-# only shown as a guess and changes nothing else.
-AUTOMATIC = re.compile(
-    r"\s*<(?:agent-message|ci-monitor-event|cross-session-message|relay|side-sessions-event"
-    r"|system-reminder|task-notification|teammate-message|wake)[\s>]"
-)
 
 OLD_PAGE = "This task has changed since the page was opened. Open it again."
 NOT_FOUND = "That isn't here any more. Open the page again."
@@ -167,6 +174,7 @@ class Bridge:
         self._tasks = Tasks(vault)
         self._memory = Memory(vault)
         self._settings = settings
+        self._logs = settings.parent / "projects"  # where Claude Code keeps its own
         self._pick_folder = pick_folder
         self._suggested = list(suggested)
         self._model = model
@@ -179,6 +187,7 @@ class Bridge:
         self._on_page: int | None = None  # the task that the page shows
         self._my_turn: float | None = None  # until then, automatic checks let the person go first
         self._end_pasted()
+        self._forget_old_answers()
 
     def _end_pasted(self) -> None:
         """End what was still open from "Paste a request", which version 1.1.0 removed.
@@ -190,6 +199,19 @@ class Bridge:
             for task in self._tasks.list(MOST_TASKS):
                 if task.tool == PASTED and task.ending == "open":
                     self._tasks.end(task.id, "not seen")
+
+    def _forget_old_answers(self) -> None:
+        """Drop what an older checker said, so that its false alarms don't stay in the list.
+
+        The tasks of the last week are then checked again like ones that were missed.
+        """
+        with suppress(VaultError, sqlite3.Error):  # it is tried again at the next start
+            if self._memory.choice(METHOD_USED, 1) == METHOD:
+                return
+            if self._memory.forget_answers():
+                self._memory.choose(DONE_UNTIL, time.time_ns() - OLDEST_MISSED_NS)
+                self._memory.choose(TRIED, {})
+            self._memory.choose(METHOD_USED, METHOD)
 
     # --- Start and settings
 
@@ -386,6 +408,7 @@ class Bridge:
                     "changes": self._memory.count(task.id, version),
                     "not_asked": _count(answers, "not_asked"),
                     "unsure": _count(answers, "unsure"),
+                    "aside": _count(answers, "aside"),
                 }
             )
         return found
@@ -481,9 +504,17 @@ class Bridge:
             job.step("Asking the local model")
             if not model.ready():
                 raise _Refused("The local model isn't there. Start Ollama and try again.")
-            findings = check(_request(opened.task), descriptions, model, say)
+            findings = check(
+                _request(opened.task),
+                descriptions,
+                model,
+                say,
+                earlier=self._earlier(opened.task),
+                elsewhere=self._elsewhere(opened),
+            )
             # Without a single answer, the task must stay unchecked and keep earlier answers.
-            if findings and all(any(t in f.reason for t in NOTHING_JUDGED) for f in findings):
+            judged = [finding for finding in findings if finding.label != "aside"]
+            if judged and all(any(t in f.reason for t in NOTHING_JUDGED) for f in judged):
                 raise _Refused("The local model gave no answer. Try again later.")
             self._memory.save_answers(opened.task.id, opened.version, findings)
             return {"task": opened.task.id}
@@ -491,6 +522,30 @@ class Bridge:
         job_id = self._jobs.start("check", "check", work)
         self._checking[job_id] = opened.task.id
         return job_id
+
+    def _elsewhere(self, opened: _Opened) -> list[str]:
+        """For each change, why it isn't from this task, or ""."""
+        task = opened.task
+        until = task.ended_ns or time.time_ns()
+        session, keys = self._tasks.session(task.id)
+        own = None
+        if task.tool == TOOL and keys:
+            own = read_work(self._logs, session, task.started_ns, until, keys)
+        if own is not None and (task.ended_ns is None or COMMAND_FROM_BEFORE in task.problems):
+            own.anything = True  # its log can't show everything that it did
+        others = []
+        if own is not None:
+            for name in {self._tasks.session(other)[0] for other in task.overlaps} - {session}:
+                if work := read_work(self._logs, name, task.started_ns, until):
+                    others.append(work)
+        changes = [(folder.path, change) for _, folder, change in opened.changes()]
+        return from_elsewhere(changes, own, others)
+
+    def _earlier(self, task: Task) -> str:
+        session, keys = self._tasks.session(task.id)
+        if task.tool != TOOL or not keys:
+            return ""
+        return earlier(self._logs, session, keys[0], _request(task))
 
     # --- Undo
 
@@ -671,7 +726,7 @@ class Bridge:
         for task in self._tasks.list(MOST_LOOKED_BACK):
             if task.ended_ns is None or not since_ns < task.ended_ns <= until_ns:
                 continue
-            if task.tool != "claude-code" or _looks_automatic(task) or not _settled(task):
+            if task.tool != TOOL or _looks_automatic(task) or not _settled(task):
                 continue
             version = _version(self._tasks.snapshots(task.id))
             if self._memory.answers(task.id, version) is None:
@@ -874,7 +929,7 @@ def _version(pairs: dict[Path, tuple[int | None, int | None]]) -> str:
 
 
 def _looks_automatic(task: Task) -> bool:
-    return bool(AUTOMATIC.match(task.requests[0]))
+    return all(looks_automatic(request) for request in task.requests)
 
 
 def _settled(task: Task) -> bool:
@@ -898,7 +953,7 @@ def _emptied(change: Change) -> bool:
 
 
 def _request(task: Task) -> str:
-    return "\n\n".join(task.requests)
+    return assignment(task.requests)
 
 
 def _count(answers: list[Finding] | None, label: str) -> int | None:

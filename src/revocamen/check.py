@@ -17,12 +17,13 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Sequence
+from dataclasses import dataclass, replace
 from itertools import count
 from pathlib import Path
 from typing import Any, Literal
 
+from revocamen.aside import by_programs
 from revocamen.changes import path_key
 from revocamen.describe import (
     EMPTIED,
@@ -35,7 +36,8 @@ from revocamen.describe import (
 )
 from revocamen.tasks import NO_REQUEST, REMOVED_REQUEST
 
-Label = Literal["asked", "needed", "not_asked", "unsure"]
+# "aside" is for a change that says nothing about whether the AI did what was asked.
+Label = Literal["asked", "needed", "not_asked", "unsure", "aside"]
 
 MODEL = "qwen3.5:4b"
 PORT = 11434
@@ -53,12 +55,15 @@ ENOUGH = "I have thought long enough. I will give my answer now."
 # What fits in half of the context, beside the longest answer. A token is counted as 3
 # bytes, which is careful for most text. `Model` refuses an answer if the context was full
 # anyway.
-REQUEST_BYTES = 6_000
-BATCH_BYTES = 12_500
+REQUEST_BYTES = 10_000
+EARLIER_BYTES = 2_500
+CHANGES_BYTES = 12_500
+BATCH_BYTES = 18_500  # the request, what was said before it, and the changes
 BATCH_ITEMS = 12
 
 # This many changes of one kind in one folder are judged as one.
 LONG_RUN = 20
+LONG_RUN_OF_NEW = 10  # nothing is lost with a new file, so fewer are enough
 
 REASON_CHARS = 240
 
@@ -69,12 +74,17 @@ STOPPED = "The check was stopped before this was judged."
 LOST = "The local model stopped answering or took too long, so this was not judged."
 CHECKS_DIFFER = "The checks of this change did not agree."
 UNKNOWN_FILE = "The model's reason names a file that is not part of this task."
-LONG_REQUEST = "Only the start and end of the long request were read."
+LONG_REQUEST = "The request is long, and only a part of it was read."
 NO_REASON = {
     "asked": "The request says to do this.",
     "needed": "The request needs this to work.",
     "not_asked": "The request does not ask for this.",
 }
+
+BEFORE = (
+    "EARLIER IN THE CONVERSATION (context only. If the request says yes to something here, or "
+    "to go on with it, that work is asked for too):"
+)
 
 DELETES = "It deletes or empties a file, and the request does not clearly ask for that."
 SECRETS = "Files like this usually hold keys or passwords."
@@ -280,12 +290,19 @@ def check(
     progress: Callable[[Progress], object] = lambda _: None,
     *,
     worked_in: str = "",
+    earlier: str = "",
+    elsewhere: Sequence[str] = (),
 ) -> list[Finding]:
     """Return one finding for each description, in the same order.
 
     `request` is all the person asked for in the task. If it is empty, or `tasks`
     says that there was none or that it was removed, the model isn't asked.
-    `worked_in` is the folder the task worked in, in the same form as the paths, or "" if that isn't known.
+    `worked_in` is the folder the task worked in, in the same form as the paths, or "" if
+    that isn't known. `earlier` is what was said before a short request, if anything.
+
+    `elsewhere` says for each description why the change isn't from this task, or "".
+    Those changes, and the ones that programs make by themselves, get the label "aside"
+    and the model never sees them.
 
     `progress` is called after each question to the model, in the same thread. If many
     changes are split into groups, its first message says so. What it raises passes
@@ -295,14 +312,33 @@ def check(
     it had judged by then counts, and the rest is `unsure`.
     """
     descriptions = list(descriptions)
+    reasons = [
+        there or here
+        for there, here in zip(
+            elsewhere or [""] * len(descriptions), by_programs(descriptions), strict=True
+        )
+    ]
+
+    def whole(judged: Sequence[Finding]) -> list[Finding]:
+        rest = iter(judged)
+        return [
+            Finding(d.path, "aside", reason, "rule", False) if reason else next(rest)
+            for d, reason in zip(descriptions, reasons)
+        ]
+
+    def say(step: Progress) -> None:
+        progress(replace(step, findings=tuple(whole(step.findings))) if step.findings else step)
+
+    left = [d for d, reason in zip(descriptions, reasons) if not reason]
     # If one of several requests is gone, its work would look like nobody asked for it.
     if request.strip() in ("", NO_REQUEST) or REMOVED_REQUEST in request:
-        return _by_rules(descriptions, NOTHING_ASKED, worked_in)
-    if not descriptions:
-        return []
+        return whole(_by_rules(left, NOTHING_ASKED, worked_in))
+    if not left:
+        return whole([])
     if model is None or not model.ready():
-        return _by_rules(descriptions, NO_MODEL, worked_in)
-    return _Check(request, descriptions, model, progress, worked_in).run()
+        return whole(_by_rules(left, NO_MODEL, worked_in))
+    copied = _copied_projects(descriptions)  # seen in Git's records, which are set aside
+    return whole(_Check(request, left, model, say, worked_in, earlier, copied).run())
 
 
 # --- The steps with the model
@@ -340,24 +376,27 @@ class _Check:
         model: Model,
         progress: Callable[[Progress], object],
         worked_in: str,
+        earlier: str,
+        copied: Collection[str],
     ) -> None:
         self._request = request
         self._asked, self._cut = _request_for_model(request)
+        self._earlier, _ = _request_for_model(earlier, EARLIER_BYTES)
         self._descriptions = descriptions
         self._model = model
         self._progress = progress
         self._worked_in = worked_in
-        self._items = _items(descriptions)
+        self._items = _items(descriptions, copied)
         self._votes = [_Votes() for _ in self._items]
         self._known = "\n".join(
-            [request, *(f"{d.path}\n{d.old_path}\n{d.facts}\n{d.excerpt}" for d in descriptions)]
+            [request, earlier, *(f"{d.path}\n{d.old_path}\n{d.facts}\n{d.excerpt}" for d in descriptions)]
         ).lower()
         self._why_missing = NO_ANSWER
         self._done = 0
         self._total = 0
 
     def run(self) -> list[Finding]:
-        batches = _batches(self._items, len(self._asked.encode()))
+        batches = _batches(self._items, len((self._asked + self._earlier).encode()))
         self._total = sum(len(batch) + 2 for batch in batches)
         number = len(self._descriptions)
         message = f"Checking {number} change{'s' if number != 1 else ''}"
@@ -402,11 +441,11 @@ class _Check:
     def _judge_list(self, batch: Sequence[int], think: bool) -> Sequence[_Vote | None]:
         number = len(batch)
         items = [self._items[place] for place in batch]
-        mark = _mark([self._asked, *(item.text for item in items)])
+        mark = _mark([self._asked, self._earlier, *(item.text for item in items)])
         lines = "\n".join(
             f"{n}. {_marked_change(item.kind, item.text, mark)}" for n, item in enumerate(items, 1)
         )
-        user = f"{_about_marks(mark)}\n\n{_marked_request(self._asked, mark)}\n\nCHANGES:\n{lines}"
+        user = f"{self._question(mark)}\n\nCHANGES:\n{lines}"
         try:
             answer = self._model.ask(_prompt("whole_list"), user, _list_schema(number), think)
             return _read_list(answer, number)
@@ -416,12 +455,12 @@ class _Check:
     def _judge_alone(self, place: int, batch: Sequence[int]) -> _Vote | None:
         item = self._items[place]
         others = [self._items[other] for other in batch if other != place]
-        mark = _mark([self._asked, item.text, *(other.short for other in others)])
+        mark = _mark([self._asked, self._earlier, item.text, *(other.short for other in others)])
         rest = "\n".join(
             "- " + _marked_change(other.kind, other.short, mark) for other in others
         )
         user = (
-            f"{_about_marks(mark)}\n\n{_marked_request(self._asked, mark)}\n\n"
+            f"{self._question(mark)}\n\n"
             "OTHER CHANGES IN THE SAME JOB (context only, some may be wrong):\n"
             f"{rest or '- none'}\n\n"
             f"CHANGE TO JUDGE:\n{_marked_change(item.kind, item.text, mark)}"
@@ -431,6 +470,13 @@ class _Check:
             return _read_one(answer)
         except ModelError:
             return None
+
+    def _question(self, mark: str) -> str:
+        """The request, and what was said before it, with the marks explained."""
+        text = f"{_about_marks(mark)}\n\n"
+        if self._earlier:
+            text += f"{BEFORE}\n<{mark}>\n{self._earlier}\n</{mark}>\n\n"
+        return text + _marked_request(self._asked, mark)
 
     def _findings(self) -> list[Finding]:
         found: dict[int, Finding] = {}
@@ -561,7 +607,7 @@ def _names_unknown_file(reason: str, known: str) -> bool:
 # --- What the model gets to see
 
 
-def _request_for_model(request: str) -> tuple[str, bool]:
+def _request_for_model(request: str, limit: int = REQUEST_BYTES) -> tuple[str, bool]:
     """The request without secrets, and whether its middle was left out to make it fit."""
     lines: list[str] = []
     before = ""
@@ -572,10 +618,10 @@ def _request_for_model(request: str) -> tuple[str, bool]:
         before = line
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
     data = text.encode()
-    if len(data) <= REQUEST_BYTES:
+    if len(data) <= limit:
         return text, False
-    start = data[: REQUEST_BYTES * 2 // 3].decode("utf-8", "ignore")
-    end = data[-REQUEST_BYTES // 3 :].decode("utf-8", "ignore")
+    start = data[: limit * 2 // 3].decode("utf-8", "ignore")
+    end = data[-limit // 3 :].decode("utf-8", "ignore")
     return f"{start}\n(a part in the middle was left out)\n{end}", True
 
 
@@ -644,13 +690,14 @@ _FILLED_BY_PROGRAMS = {
 }  # fmt: skip
 
 
-def _items(descriptions: Sequence[Description]) -> list[_Item]:
+def _items(descriptions: Sequence[Description], copied: Collection[str]) -> list[_Item]:
     runs: dict[tuple, list[int]] = {}
     for place, description in enumerate(descriptions):
-        runs.setdefault(_run_of(description) or (place,), []).append(place)
+        runs.setdefault(_run_of(description, copied) or (place,), []).append(place)
     items: list[_Item] = []
     for run, members in runs.items():
-        if len(run) > 1 and len(members) >= LONG_RUN:
+        enough = LONG_RUN_OF_NEW if run[0] == "created" else LONG_RUN
+        if len(run) > 1 and len(members) >= enough:
             items.append(_as_one(run, [descriptions[place] for place in members], members))
         else:
             for place in members:
@@ -659,7 +706,18 @@ def _items(descriptions: Sequence[Description]) -> list[_Item]:
     return sorted(items, key=lambda item: item.members)
 
 
-def _run_of(description: Description) -> tuple[str, str, str, str] | None:
+def _copied_projects(descriptions: Sequence[Description]) -> set[str]:
+    """Folders that Git made as a copy of another project. Their files came in one step."""
+    new = {d.path for d in descriptions if d.kind == "created"}
+    return {
+        path.removesuffix("/.git/HEAD")
+        for path in new
+        if path.endswith("/.git/HEAD")
+        and any(other.startswith(path.removesuffix("HEAD") + "refs/remotes/") for other in new)
+    }
+
+
+def _run_of(description: Description, copied: Collection[str]) -> tuple[str, str, str, str] | None:
     """What similar changes have in common: kind, folder, old folder and type.
 
     None for one that must be judged by itself. Files that were edited are only taken
@@ -668,6 +726,10 @@ def _run_of(description: Description) -> tuple[str, str, str, str] | None:
     if _special_file(description):
         return None
     folder, _, name = description.path.rpartition("/")
+    if description.kind == "created":
+        for project in copied:
+            if description.path.startswith(f"{project}/"):
+                return "created", project, "", ""
     if description.kind != "moved":
         parts = folder.split("/")
         for depth, part in enumerate(parts, 1):
@@ -709,7 +771,7 @@ def _batches(items: Sequence[_Item], request_bytes: int) -> list[list[int]]:
         size = len(item.text.encode()) + 60  # the number, the kind and the marks
         if not batches or size > room or len(batches[-1]) == BATCH_ITEMS:
             batches.append([])
-            room = BATCH_BYTES - request_bytes
+            room = min(CHANGES_BYTES, BATCH_BYTES - request_bytes)
         batches[-1].append(place)
         room -= size
     return batches
@@ -772,9 +834,14 @@ def _special_file(description: Description) -> str:
     paths = [path for path in (description.path, description.old_path) if path]
     if any(is_secret_file(path) for path in paths):
         return SECRETS
-    if any(_START_UP.search("/" + path.lower().replace("\\", "/")) for path in paths):
+    if any(may_start_by_itself(path) for path in paths):
         return STARTS
     return ""
+
+
+def may_start_by_itself(path: str) -> bool:
+    """Whether a file with this name can run without anybody starting it."""
+    return _START_UP.search("/" + path.lower().replace("\\", "/")) is not None
 
 
 _DELETE = re.compile(r"\b(?:delete|remove|erase|trash|slett|slette|fjern|fjerne)\b")
