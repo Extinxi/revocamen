@@ -7,6 +7,7 @@ Far fewer false alarms in ordinary project work.
 - A new label, **Set aside**, for changes that say nothing about whether the AI did what you asked: files that programs write by themselves, such as caches, installed packages and Git's records, and files where only line breaks or spaces changed. They are still listed and can be undone.
 - Work by another Claude task that ran at the same time is set aside too, and so is what you or another program changed while Claude only read. Revocamen finds this in Claude Code's own logs on your PC.
 - A short request such as "yes, do it" is now judged together with what was said just before it.
+- What you write while Claude is still working is now part of the request.
 - In long automatic messages, the checker reads the assignment first, instead of losing it in the middle. It also reads more of a long request.
 - A downloaded project counts as one change to judge, not as hundreds.
 - After the update, earlier answers are dropped, and up to 20 tasks from the last week are checked again.

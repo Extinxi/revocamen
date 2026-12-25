@@ -113,9 +113,12 @@ def test_order_and_reason() -> None:
 
     found = run(FakeModel(verdicts, alone, verdicts), edited("a.txt"), edited("b.txt"))
     assert found == [
-        Finding("a.txt", "asked", "first", "model", False),
-        Finding("b.txt", "not_asked", "second", "model", False),
+        # Asked about one change alone, the model can't mix it up with the one beside it.
+        Finding("a.txt", "asked", "alone reason", "model", False),
+        Finding("b.txt", "not_asked", "alone reason", "model", False),
     ]
+    found = run(FakeModel(verdicts, "needed", verdicts), edited("a.txt"), edited("b.txt"))
+    assert [f.reason for f in found][:1] == ["first"]
 
 
 def test_no_changes() -> None:
@@ -173,7 +176,7 @@ def test_reason_is_short_and_plain() -> None:
         why = f"a\x1b[31m\u202e\nb {FAKE_KEY} " + "x " * 5000
         return {"changes": [{"n": 1, "why": why, "verdict": "asked"}]}
 
-    (finding,) = run(FakeModel(whole, "asked", whole))
+    (finding,) = run(FakeModel(whole, BAD, whole))
     assert finding.reason.startswith("a [31m b (hidden) x")
     assert len(finding.reason) <= module.REASON_CHARS
 
@@ -251,6 +254,26 @@ def test_a_copied_project_is_judged_as_one() -> None:
     found = run(model, edited("a.txt"), *made)
     assert [f.label for f in found] == ["asked"] + ["aside"] * 3 + ["asked"] * 11
     assert len([step for step, _ in model.asked if step == "alone"]) == 2
+
+
+def test_a_very_large_task_gets_larger_groups() -> None:
+    def alone(folders: int) -> int:
+        model = FakeModel()
+        made = [
+            Description(f"d{n}/{m}.md", "created", ("New file",), "")
+            for n in range(folders)
+            for m in range(4)
+        ]
+        assert len(run(model, *made)) == folders * 4
+        return len([step for step, _ in model.asked if step == "alone"])
+
+    assert alone(15) == 60
+    assert alone(30) == 30
+
+
+def test_an_example_of_settings_holds_no_secrets() -> None:
+    files = [edited(name) for name in (".env.example", ".env.local", ".env")]
+    assert [f.on_top for f in run(FakeModel(), *files)] == [False, True, True]
 
 
 def test_what_is_set_aside_never_reaches_the_model() -> None:

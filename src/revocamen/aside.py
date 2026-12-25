@@ -18,6 +18,7 @@ from revocamen.describe import EMPTIED, ONLY_SPACING, SAME_TEXT, Description, is
 BY_A_PROGRAM = "Programs write files like this by themselves."
 INSTALLED = "It belongs to an installed package or a program's own environment."
 BY_GIT = "Git keeps its own records here. They change whenever Git is used."
+SCREENSHOT = "It is a picture of the screen. Windows saves these when somebody takes one."
 SAME = "The text is the same. Only line breaks or spaces changed."
 
 # Made again when they are needed, so not even a deletion matters. A folder that is only
@@ -44,6 +45,7 @@ _GIT_STARTS = re.compile(r"hookspath|command|fsmonitor|askpass|editor|pager|help
 _NUMBERED = re.compile(r"/(?:\d{6}\.(?:log|ldb|sst)|manifest-\d{6})$")
 # Beside a database or a program that is open.
 _WHILE_OPEN = re.compile(r"\.(?:db|sqlite3?)-(?:wal|shm|journal)$|\.(?:log|pid)$")
+_SCREENSHOT = re.compile(r"(?:^|/)(?:screenshot|skjermbilde) \d{4}-\d\d-\d\d[^/]*\.png$")
 # Text where spaces only change how it looks in an editor.
 _SPACES_DO_NOTHING = (".md", ".txt", ".html", ".htm", ".css")
 
@@ -113,6 +115,8 @@ def _reason(
         return ""
     if _WINDOW_FILE.search(path) or _WHILE_OPEN.search(path) or not profiles.isdisjoint(folders):
         return BY_A_PROGRAM
+    if description.kind == "created" and _SCREENSHOT.search(path):
+        return SCREENSHOT
     if SAME_TEXT in description.facts:
         return SAME
     if ONLY_SPACING in description.facts and path.endswith(_SPACES_DO_NOTHING):

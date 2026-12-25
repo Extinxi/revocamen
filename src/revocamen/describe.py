@@ -125,7 +125,8 @@ _VALUE_FOLLOWS = re.compile(
 )
 
 _SECRET_FILE = re.compile(
-    r"\.env(\..+)?|.+\.env"
+    # An example that is made to be shared holds no real ones.
+    r"\.env(\.(?!(example|sample|template|dist)$).+)?|.+\.env"
     r"|.+\.(pem|key|pfx|p12|ppk|jks|keystore|kdbx)"
     r"|id_(rsa|dsa|ecdsa|ed25519)(\..+)?|authorized_keys"
     r"|[._]netrc|\.(npmrc|pypirc|git-credentials|pgpass|htpasswd)"

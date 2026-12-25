@@ -63,6 +63,8 @@ class Work:
     text: str = ""  # the same as one text, for names with a space
     # Whether it used something that can change files without saying which.
     anything: bool = False
+    # What the person sent while it was working, in order. No hook reports these.
+    added: list[str] = field(default_factory=list)
     _whole: dict[tuple[str, str], bool] = field(default_factory=dict)  # answers of `took_whole`
 
     def names(self, name: str) -> bool:
@@ -93,6 +95,7 @@ def read_work(
         return None
     work, missing = Work(), set(keys)
     texts: list[str] = []
+    added: list[str] = []
     try:
         files = [log, *(log.with_suffix("") / "subagents").rglob("*.jsonl")]
         for file in files:
@@ -103,10 +106,13 @@ def read_work(
                     missing.discard(line.get("promptId"))
                 if since_ns <= _time(line) <= until_ns:
                     _add(work, texts, line)
+                    if file == log and (text := _sent_meanwhile(line)):
+                        added.append(text)
     except (OSError, ValueError):
         return None
     if missing:
         return None
+    work.added = list(dict.fromkeys(reversed(added)))  # the log was read from its end
     work.text = "\n".join(texts)
     work.words = _words(work.text)
     # Protected folders are known by their real place, and a log can name a way there.
@@ -288,6 +294,20 @@ def _said(line: dict[str, Any]) -> str:
     """The words of a line. Empty for what tools were asked and answered."""
     texts = [block.get("text") for block in _blocks(line) if block.get("type") == "text"]
     return "\n".join(text for text in texts if isinstance(text, str)).strip()
+
+
+def _sent_meanwhile(line: dict[str, Any]) -> str:
+    """A message that reached the session while it was working, or "".
+
+    Reports from background work come the same way, and ask for nothing.
+    """
+    sent = line.get("attachment")
+    if not isinstance(sent, dict) or sent.get("type") != "queued_command":
+        return ""
+    if sent.get("commandMode") not in (None, "prompt"):
+        return ""
+    text = _said({"message": {"content": sent.get("prompt")}})
+    return "" if re.match(r"\s*<(?:task-notification|system-reminder)[\s>]", text) else text
 
 
 def _add(work: Work, texts: list[str], line: dict[str, Any]) -> None:

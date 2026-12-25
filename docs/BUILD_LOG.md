@@ -12,7 +12,10 @@ What was done, why, and what was learned. Newest first.
   - Lines in a log can be out of order by some minutes. The search stopped after one, and could miss the start.
 - A log that is locked or whose start can't be found counts as not known, and then nothing is put down to somebody else.
 - Reading the logs took at most 0.5 seconds for a task, also with a log of 89 MB and with 21 other tasks at the same time.
-- Not solved: a message that the user sends while Claude is working is not part of the request, so what it asks for can be flagged. It happened in 16 of the 95 tasks. Work by a session that runs somewhere else leaves no log on this PC, so it can't be told apart either.
+- A message that the user sends while Claude is working is reported by no hook, so what it asked for was flagged. It happened in 16 of the 95 tasks. The log has such messages, and they are now part of the request.
+- In a long list, the model sometimes explained the change beside the right one. The reason now comes from the question about that change alone, when the labels are the same.
+- A very large task took up to 20 minutes. Above 60 questions, new files are now taken together in larger groups.
+- Not solved: files that come with a `git pull` that was asked for can be flagged. Setting them aside would also hide what a script changed in the same task. Work by a session that runs somewhere else leaves no log on this PC, so it can't be told apart either.
 
 ## 2026-12-23: A shorter wait, and missed tasks
 

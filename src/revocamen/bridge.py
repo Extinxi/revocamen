@@ -34,7 +34,7 @@ from revocamen.jobs import Busy, Job, Jobs
 from revocamen.memory import Memory
 from revocamen.restore import Plan, Step, apply, bring_back, plan
 from revocamen.scan import long_path, plain_path, real_path
-from revocamen.sessions import earlier, from_elsewhere, read_work
+from revocamen.sessions import Work, earlier, from_elsewhere, read_work
 from revocamen.tasks import (
     AT_END,
     COMMAND_FROM_BEFORE,
@@ -504,13 +504,14 @@ class Bridge:
             job.step("Asking the local model")
             if not model.ready():
                 raise _Refused("The local model isn't there. Start Ollama and try again.")
+            own = self._own_work(opened.task)
             findings = check(
-                _request(opened.task),
+                _request(opened.task, own.added if own else ()),
                 descriptions,
                 model,
                 say,
                 earlier=self._earlier(opened.task),
-                elsewhere=self._elsewhere(opened),
+                elsewhere=self._elsewhere(opened, own),
             )
             # Without a single answer, the task must stay unchecked and keep earlier answers.
             judged = [finding for finding in findings if finding.label != "aside"]
@@ -523,16 +524,22 @@ class Bridge:
         self._checking[job_id] = opened.task.id
         return job_id
 
-    def _elsewhere(self, opened: _Opened) -> list[str]:
+    def _own_work(self, task: Task) -> Work | None:
+        """What Claude Code's log says about a task, or None if that isn't known."""
+        session, keys = self._tasks.session(task.id)
+        if task.tool != TOOL or not keys:
+            return None
+        until = task.ended_ns or time.time_ns()
+        own = read_work(self._logs, session, task.started_ns, until, keys)
+        if own is not None and (task.ended_ns is None or COMMAND_FROM_BEFORE in task.problems):
+            own.anything = True  # its log can't show everything that it did
+        return own
+
+    def _elsewhere(self, opened: _Opened, own: Work | None) -> list[str]:
         """For each change, why it isn't from this task, or ""."""
         task = opened.task
         until = task.ended_ns or time.time_ns()
-        session, keys = self._tasks.session(task.id)
-        own = None
-        if task.tool == TOOL and keys:
-            own = read_work(self._logs, session, task.started_ns, until, keys)
-        if own is not None and (task.ended_ns is None or COMMAND_FROM_BEFORE in task.problems):
-            own.anything = True  # its log can't show everything that it did
+        session, _ = self._tasks.session(task.id)
         others = []
         if own is not None:
             for name in {self._tasks.session(other)[0] for other in task.overlaps} - {session}:
@@ -952,8 +959,10 @@ def _emptied(change: Change) -> bool:
     return change.kind == "edited" and change.after is not None and change.after.size == 0
 
 
-def _request(task: Task) -> str:
-    return assignment(task.requests)
+def _request(task: Task, added: Sequence[str] = ()) -> str:
+    """Everything the person asked for, also in messages while Claude was working."""
+    known = "\n".join(task.requests)
+    return assignment([*task.requests, *(text for text in added if text not in known)])
 
 
 def _count(answers: list[Finding] | None, label: str) -> int | None:

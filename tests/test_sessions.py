@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from conftest import windows
 from revocamen import sessions
 from revocamen.changes import Change
 from revocamen.scan import Entry, plain_path, real_path
@@ -213,6 +214,7 @@ def test_an_old_line_or_an_answer_does_not_end_the_reading(tmp_path: Path) -> No
     assert read(tmp_path, "s2", "k1") is None
 
 
+@windows  # only paths with a drive are looked up
 def test_a_file_that_was_named_through_a_link(tmp_path: Path) -> None:
     real, link = tmp_path / "real", tmp_path / "link"
     real.mkdir()
@@ -246,3 +248,22 @@ def test_a_summary_is_not_what_the_person_said(tmp_path: Path) -> None:
     )  # fmt: skip
     text = earlier(tmp_path, "s1", "k2", "yes")
     assert "make a menu" in text and "summary" not in text
+
+
+def test_messages_while_it_worked_count(tmp_path: Path) -> None:
+    def sent(second: float, prompt: Any, **more: str) -> dict[str, Any]:
+        kind = {"type": "queued_command", "prompt": prompt} | more
+        return line(second, kind="attachment") | {"attachment": kind}
+
+    write(
+        tmp_path, "s1",
+        sent(-5, "too early"),
+        sent(1, "also the footer", commandMode="prompt"),
+        sent(2, [{"type": "text", "text": "and the header"}]),
+        sent(3, "<task-notification>done</task-notification>"),
+        sent(4, "report", commandMode="task-notification"),
+        sent(5, 7),
+        line(6, kind="attachment") | {"attachment": 3},
+    )  # fmt: skip
+    work = read(tmp_path)
+    assert work and work.added == ["also the footer", "and the header"]

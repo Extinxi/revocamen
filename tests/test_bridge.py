@@ -41,6 +41,7 @@ class FakeModel:
         self.cancelled = False
         self.there = True
         self.lost = False
+        self.questions: list[str] = []
 
     def ready(self) -> bool:
         return self.there
@@ -50,6 +51,7 @@ class FakeModel:
         self.wait.set()
 
     def ask(self, system: str, user: str, schema: dict[str, Any], think: bool) -> Any:
+        self.questions.append(user)
         self.asked.set()
         self.wait.wait(20)
         if self.cancelled:
@@ -390,6 +392,20 @@ def test_changes_from_another_task_are_set_aside(app: App) -> None:
     assert shown["third.txt"] == ("aside", NOT_BY_CLAUDE)
     assert app.bridge._to_tell(mine, app.get("task", mine)["version"]) == (0, 0)
     assert app.get("tasks")[1]["aside"] == 2
+
+
+def test_a_message_sent_while_claude_works_is_part_of_the_request(app: App) -> None:
+    write(app.root / "a.txt", b"one")
+    app.protect()
+    task = app.tasks.start("claude-code", "change a.txt", "s1", "k1")
+    asked = {"type": "user", "promptId": "k1", "message": {"content": "change a.txt"}}
+    sent = {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "and b"}}
+    command = {"type": "tool_use", "name": "Bash", "input": {"command": "make"}}
+    keep_log(app, "s1", asked, sent, {"type": "assistant", "message": {"content": [command]}})
+    (app.root / "b.txt").write_bytes(b"new")
+    app.tasks.end(task, "done")
+    app.do("check", task)
+    assert any("change a.txt\n\nand b" in user for user in app.model.questions)
 
 
 def test_without_a_log_every_change_is_judged(app: App) -> None:

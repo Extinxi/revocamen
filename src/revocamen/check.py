@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from itertools import count
 from pathlib import Path
@@ -63,7 +63,8 @@ BATCH_ITEMS = 12
 
 # This many changes of one kind in one folder are judged as one.
 LONG_RUN = 20
-LONG_RUN_OF_NEW = 10  # nothing is lost with a new file, so fewer are enough
+LONG_RUN_OF_NEW = (10, 5, 3)  # nothing is lost with a new file, so fewer are enough
+MANY_ITEMS = 60  # above this, the smaller numbers of LONG_RUN_OF_NEW are tried
 
 REASON_CHARS = 240
 
@@ -515,6 +516,15 @@ class _Check:
         best = present[0]
         if best.label != "not_asked" and _names_unknown_file(best.reason, self._known):
             return "unsure", UNKNOWN_FILE, "rule"
+        # In a long list the model can describe the change beside the right one. Asked about
+        # one change alone, it can't.
+        alone = votes.alone
+        if (
+            alone
+            and alone.label == best.label
+            and not _names_unknown_file(alone.reason, self._known)
+        ):
+            best = alone
         return best.label, _reason(best), "model"
 
 
@@ -694,9 +704,20 @@ def _items(descriptions: Sequence[Description], copied: Collection[str]) -> list
     runs: dict[tuple, list[int]] = {}
     for place, description in enumerate(descriptions):
         runs.setdefault(_run_of(description, copied) or (place,), []).append(place)
+    # Each item takes the model a few seconds, so a very large task needs larger groups.
+    for enough_new in LONG_RUN_OF_NEW:
+        items = _grouped(descriptions, runs, enough_new)
+        if len(items) <= MANY_ITEMS:
+            break
+    return items
+
+
+def _grouped(
+    descriptions: Sequence[Description], runs: Mapping[tuple, list[int]], enough_new: int
+) -> list[_Item]:
     items: list[_Item] = []
     for run, members in runs.items():
-        enough = LONG_RUN_OF_NEW if run[0] == "created" else LONG_RUN
+        enough = enough_new if run[0] == "created" else LONG_RUN
         if len(run) > 1 and len(members) >= enough:
             items.append(_as_one(run, [descriptions[place] for place in members], members))
         else:

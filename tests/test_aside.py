@@ -1,7 +1,7 @@
 import pytest
 
 from revocamen import aside
-from revocamen.aside import BY_A_PROGRAM, BY_GIT, INSTALLED, SAME, by_programs
+from revocamen.aside import BY_A_PROGRAM, BY_GIT, INSTALLED, SAME, SCREENSHOT, by_programs
 from revocamen.describe import EMPTIED, ONLY_SPACING, SAME_TEXT, Description
 
 
@@ -23,6 +23,7 @@ def change(path: str, kind: str = "created", *facts: str, old: str | None = None
         ("notes/.obsidian/workspace.json", "edited", BY_A_PROGRAM),
         ("data/list.db-wal", "edited", BY_A_PROGRAM),
         ("logs/render.log", "edited", BY_A_PROGRAM),
+        ("Pictures/Screenshots/Screenshot 2026-12-25 140000.png", "created", SCREENSHOT),
     ],
 )
 def test_files_that_programs_write(path: str, kind: str, reason: str) -> None:
@@ -45,6 +46,8 @@ def test_files_that_programs_write(path: str, kind: str, reason: str) -> None:
         ("profile/Default/readme.md", "created"),
         ("src/cache.py", "edited"),
         ("cache/.env", "created"),
+        ("Pictures/Screenshot 2026-12-25 140000.png", "deleted"),
+        ("docs/screenshot.png", "created"),
     ],
 )
 def test_what_a_person_could_miss_is_judged(path: str, kind: str) -> None:
